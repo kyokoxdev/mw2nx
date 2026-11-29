@@ -146,6 +146,7 @@ def main():
     ap.add_argument("--mp-elf", default=os.path.join(ROOT, "mw2mp", "out", "switch", "mw2mp.stripped.elf"))
     ap.add_argument("--hacbrewpack", default=os.path.join(data, "tools", "hacbrewpack", "hacbrewpack"))
     ap.add_argument("--out", default=os.path.join(data, "nsp"))
+    ap.add_argument("--dev", action="store_true", help="test pack of an untagged build (never for a release)")
     args = ap.parse_args()
     args.out = os.path.abspath(args.out)  # hacbrewpack runs in its work folder: relative stage paths would break
 
@@ -156,7 +157,7 @@ def main():
     # The in-game version comes from `git describe` at configure time: only a build of the tagged commit says
     # exactly this version (1.0.2 shipped labelled rexglue-v1.0.1.3-dev because it was built before the tag).
     built_as = re.compile(rb"rexglue-v" + re.escape(args.version.encode()) + rb"-(?!dev\.|rc\.)")
-    for elf in (args.sp_elf, args.mp_elf):
+    for elf in () if args.dev else (args.sp_elf, args.mp_elf):
         with open(elf, "rb") as f:
             if not built_as.search(f.read()):
                 sys.exit(f"{elf} is not a build of tag v{args.version}: tag the release commit, rebuild, then pack")

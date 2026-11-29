@@ -155,6 +155,14 @@ bool RexGmQueryProtect(uint8_t* address, size_t* length, RexGmAccess* out_access
  */
 void* RexGmShadowFor(uint64_t window_address);
 
+/**
+ * The shadow alias of [window_address, window_address + length) when the whole
+ * range lies in one committed chunk, where the alias is contiguous; NULL
+ * otherwise. Unlike the views (svcMapProcessMemory, SharedCode state), the alias
+ * may be mapped for a device: it is what a GPU import of guest memory needs.
+ */
+void* RexGmShadowRange(uint64_t window_address, size_t length);
+
 /* Bytes of backing committed right now. For diagnostics. */
 size_t RexGmCommittedBytes(void);
 

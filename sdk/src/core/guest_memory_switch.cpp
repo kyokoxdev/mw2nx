@@ -817,6 +817,23 @@ void* RexGmShadowFor(uint64_t window_address) {
     return static_cast<uint8_t*>(c->shadow) + (off_mapping - c->offset);
 }
 
+void* RexGmShadowRange(uint64_t window_address, size_t length) {
+    State& s = S();
+    std::lock_guard<std::mutex> lock(s.mutex);
+    if (!s.base || length == 0) return nullptr;
+
+    const View* v = ViewFor(s, window_address);
+    if (!v) return nullptr;
+    const size_t in_view = static_cast<size_t>(window_address - reinterpret_cast<uint64_t>(v->base));
+    if (in_view + length > v->length) return nullptr;
+
+    const size_t off_mapping = v->offset + in_view;
+    Chunk* c = ChunkAt(s, off_mapping);
+    if (!c || off_mapping + length > c->offset + c->length) return nullptr;
+
+    return static_cast<uint8_t*>(c->shadow) + (off_mapping - c->offset);
+}
+
 }  // extern "C"
 
 #endif /* __SWITCH__ */

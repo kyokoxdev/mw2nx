@@ -37,6 +37,7 @@
 #include "mw2mp_graphics_settings.h"
 #include "../../mw2mp_cheats.h"  // the third-person crosshair on the output
 #include "../../mw2mp_preset.h"  // the preset note on the output
+#include "../../mw2mp_graphics_preset.h"  // NoteSceneViews (split screen)
 #include "../../mw2mp_credits.h"  // the home screen's credits line on the output
 
 #include <rex/cvar.h>
@@ -1692,6 +1693,12 @@ class VulkanTargets final : public NativeTargets, public TargetContext {
         base_resolved = base & 0x1FFFFFFF;
         if (resolved) {
           AnnotateCopy(base & 0x1FFFFFFF, pitch_target, height_target, draws_before);
+          // A split-screen view (mw2mp_split_cull_detail): full width, about half the target's height, after real
+          // drawing (run mw2sp_068: 768x224 of the 768x448 scene, ~170-210 draws a copy, twice a frame).
+          if (draws_before >= 32 && uint32_t(x1 - x0) * 10 >= pitch_target * 9 &&
+              uint32_t(y1 - y0) * 20 <= height_target * 11 && uint32_t(y1 - y0) * 20 >= height_target * 9) {
+            ++half_height_views_;
+          }
           if (composite_has_ || composite_expired_ != 0) {  // mw2mp_native_lazy_composite
             CompositeBeforeWriteTexture(base & 0x1FFFFFFF, x0 == 0 && y0 == 0 &&
                                                                    uint32_t(x1 - x0) >= resolved->image.width &&
@@ -2676,6 +2683,8 @@ class VulkanTargets final : public NativeTargets, public TargetContext {
     if (painted) {
       ++presented_;
     }
+    mw2mp::gfx_preset::NoteSceneViews(half_height_views_);  // split screen (mw2mp_split_cull_detail)
+    half_height_views_ = 0;
     if (!probe_done_ && presented_ >= 3000 && REXCVAR_GET(mw2mp_native_probe_host_import)) {
       probe_done_ = true;
       ProbeHostImport(kProbeBytes);
@@ -7663,6 +7672,7 @@ class VulkanTargets final : public NativeTargets, public TargetContext {
   uint64_t clears_in_pass_failed_ = 0;  // clears through a pass that could not be opened
   uint64_t clears_ = 0;
   uint64_t presented_ = 0;
+  uint32_t half_height_views_ = 0;  // scene views resolved at half height since the last Swap (split screen)
   // mw2mp_show_fps
   std::chrono::steady_clock::time_point fps_since_{};
   uint64_t fps_presented_ = 0;

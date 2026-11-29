@@ -89,6 +89,19 @@ REXCVAR_DEFINE_DOUBLE(mw2mp_model_cull_detail, 0.0, "Graphics",
                       "simplest version's distance (higher: props vanish nearer, fewer draws). 0: 2.0. Applied at once")
     .range(0.0, 8.0);
 
+// Split screen (Spec Ops co-op), any preset but high: two full-width, half-height views a frame, every draw issued
+// twice, and the whole CPU busy (run mw2sp_068 rooftop: ring 100 %, the game's threads ~180 % of the other two
+// cores, ~23 fps). The small-prop cull reaches further there: bigger props and nearer distances. Static props only,
+// never characters, weapons, vehicles, effects or the world.
+REXCVAR_DEFINE_DOUBLE(mw2mp_split_cull_detail, 4.0, "Graphics",
+                      "Split screen (co-op): the small-prop cull's distance factor there (higher: props vanish "
+                      "nearer). 0: off, the single-view cull as usual. Applied at once")
+    .range(0.0, 8.0);
+REXCVAR_DEFINE_DOUBLE(mw2mp_split_cull_reach, 512.0, "Graphics",
+                      "Split screen (co-op): static props smaller than this many units are hidden past their "
+                      "simplest version's distance divided by mw2mp_split_cull_detail. Applied at once")
+    .range(0.0, 2048.0);
+
 // The calibration knob for the small-prop cull (ChooseModelVersion below; very_low only).
 // Run mw2sp_014: at 64 it hid ~1 % of favela_escape's draws and no pop-in showed; 128 takes medium props too.
 REXCVAR_DEFINE_DOUBLE(mw2mp_model_cull_reach, 128.0, "Graphics",
@@ -263,6 +276,12 @@ std::atomic<uint32_t> g_model_picks{0};    // the hook's calls since the last re
 std::atomic<uint32_t> g_model_simpler{0};  // of those, a simpler version than the game's
 std::atomic<uint32_t> g_model_held{0};     // of those, held back from the simplest (it has more surfaces)
 std::atomic<uint32_t> g_model_culled{0};   // of those, small static props hidden (mw2mp_model_cull_reach)
+std::atomic<bool> g_split{false};            // split screen seen (NoteSceneViews)
+std::atomic<uint32_t> g_split_culled{0};     // of the hidden props, those only the split cull hides
+// Picks per caller (the return address), for the report: which loops pick in split screen.
+constexpr uint32_t kCallerSlots = 8;
+std::array<std::atomic<uint32_t>, kCallerSlots> g_caller_lr{};
+std::array<std::atomic<uint32_t>, kCallerSlots> g_caller_picks{};
 
 std::atomic<int> g_level{-1};  // from mw2mp_preset (change callback); -1 until Apply reads it
 std::atomic<int> g_applied{0};  // the level in effect (TextureMipsMinus)
@@ -454,20 +473,52 @@ void Apply() {
     const uint32_t picks = g_model_picks.exchange(0, std::memory_order_relaxed);
     if (picks) {
       REXLOG_INFO("[preset] model detail x{:.2f}, cull x{:.2f}, last 10 s: {} version picks, {} simpler than the "
-                  "game's ({} held back from the simplest, {} surfaces fewer), {} small static props hidden; "
-                  "animated x{:.2f}: {} picks, {} simpler, {} surfaces fewer",
+                  "game's ({} held back from the simplest, {} surfaces fewer), {} small static props hidden ({} of "
+                  "them by the split cull{}); animated x{:.2f}: {} picks, {} simpler, {} surfaces fewer; picks by "
+                  "caller:{}",
                   g_model_factor.load(std::memory_order_relaxed), g_cull_factor.load(std::memory_order_relaxed), picks,
                   g_model_simpler.exchange(0, std::memory_order_relaxed),
                   g_model_held.exchange(0, std::memory_order_relaxed),
                   g_surfaces_fewer.exchange(0, std::memory_order_relaxed),
                   g_model_culled.exchange(0, std::memory_order_relaxed),
+                  g_split_culled.exchange(0, std::memory_order_relaxed),
+                  g_split.load(std::memory_order_relaxed) ? ", split screen" : "",
                   g_animated_factor.load(std::memory_order_relaxed),
                   g_animated_picks.exchange(0, std::memory_order_relaxed),
                   g_animated_simpler.exchange(0, std::memory_order_relaxed),
-                  g_animated_surfaces_fewer.exchange(0, std::memory_order_relaxed));
+                  g_animated_surfaces_fewer.exchange(0, std::memory_order_relaxed), [] {
+                    std::string list;
+                    for (uint32_t i = 0; i < kCallerSlots; ++i) {
+                      const uint32_t lr = g_caller_lr[i].load(std::memory_order_relaxed);
+                      const uint32_t n = g_caller_picks[i].exchange(0, std::memory_order_relaxed);
+                      if (lr && n) {
+                        list += fmt::format(" {:08X} {}", lr, n);
+                      }
+                    }
+                    return list;
+                  }());
     }
   }
 #endif
+}
+
+void NoteSceneViews(uint32_t half_height_views) {
+  // On after 30 frames in a row with two or more such views; off after 120 frames without (a menu or a cut scene in
+  // between does not flicker it).
+  static uint32_t with = 0, without = 0;
+  if (half_height_views >= 2) {
+    without = 0;
+    if (++with == 30 && !g_split.exchange(true, std::memory_order_relaxed)) {
+      REXLOG_INFO("[preset] split screen: two scene views a frame, the split cull on (x{:.1f}, props under {:.0f} "
+                  "units)",
+                  REXCVAR_GET(mw2mp_split_cull_detail), REXCVAR_GET(mw2mp_split_cull_reach));
+    }
+  } else {
+    with = 0;
+    if (++without == 120 && g_split.exchange(false, std::memory_order_relaxed)) {
+      REXLOG_INFO("[preset] split screen: one view again, the split cull off");
+    }
+  }
 }
 
 uint32_t TextureMipsMinus() {
@@ -619,6 +670,20 @@ void ChooseModelVersion(PPCContext& ctx, uint8_t* base, void (*game_pick)(PPCCon
     return;  // the game itself puts it past its versions
   }
   mw2mp::gfx_preset::g_model_picks.fetch_add(1, std::memory_order_relaxed);
+  {
+    namespace gp = mw2mp::gfx_preset;
+    const uint32_t lr = uint32_t(ctx.lr);
+    for (uint32_t i = 0; i < gp::kCallerSlots; ++i) {
+      uint32_t slot = gp::g_caller_lr[i].load(std::memory_order_relaxed);
+      if (slot == 0 && gp::g_caller_lr[i].compare_exchange_strong(slot, lr, std::memory_order_relaxed)) {
+        slot = lr;
+      }
+      if (slot == lr) {
+        gp::g_caller_picks[i].fetch_add(1, std::memory_order_relaxed);
+        break;
+      }
+    }
+  }
   if (animated) {
     mw2mp::gfx_preset::g_animated_picks.fetch_add(1, std::memory_order_relaxed);
   }
@@ -635,6 +700,21 @@ void ChooseModelVersion(PPCContext& ctx, uint8_t* base, void (*game_pick)(PPCCon
     ctx.r3.s64 = -1;
     return;
   }
+#if defined(MW2_CAMPAIGN) && MW2_CAMPAIGN
+  // Split screen (mw2mp_split_cull_detail): the same test with a larger reach and factor, below the high preset.
+  // Campaign only (Spec Ops co-op): multiplayer split screen runs well as it is.
+  if (static_model && lods >= 1 && mw2mp::gfx_preset::g_split.load(std::memory_order_relaxed) &&
+      mw2mp::gfx_preset::g_applied.load(std::memory_order_relaxed) != 0 && limit(lods - 1) > 0.0f) {
+    const double split_detail = REXCVAR_GET(mw2mp_split_cull_detail);
+    if (split_detail > 0.0 && reach < float(REXCVAR_GET(mw2mp_split_cull_reach)) &&
+        plain * float(split_detail) >= limit(lods - 1)) {
+      mw2mp::gfx_preset::g_model_culled.fetch_add(1, std::memory_order_relaxed);
+      mw2mp::gfx_preset::g_split_culled.fetch_add(1, std::memory_order_relaxed);
+      ctx.r3.s64 = -1;
+      return;
+    }
+  }
+#endif
   if (factor == 1.0f || game >= lods - 1) {
     return;  // the game's own versions, or already its simplest
   }

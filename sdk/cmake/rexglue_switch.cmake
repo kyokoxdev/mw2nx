@@ -58,7 +58,9 @@ if(NOT TARGET rexglue_switch_startup)
         # FPS and resolution for the console overlays (SaltyNX) and Reverse-NX reading.
         "${CMAKE_CURRENT_LIST_DIR}/../src/ui/switch_saltynx.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../src/ui/switch_sysclk.cpp"
-        "${CMAKE_CURRENT_LIST_DIR}/../src/ui/switch_apm.cpp")
+        "${CMAKE_CURRENT_LIST_DIR}/../src/ui/switch_apm.cpp"
+        # Shader compile threads: a lock-free cache of small blocks, and a spinning malloc lock.
+        "${CMAKE_CURRENT_LIST_DIR}/../src/ui/switch_malloc.cpp")
     # switch_perf.cpp registers every thread (the profiler needs their handles)
     # by wrapping libnx's threadCreate/threadClose, which pthread goes through.
     # It also counts the libnx calls that cost IPC or walk memory (fences,
@@ -71,7 +73,10 @@ if(NOT TARGET rexglue_switch_startup)
         "LINKER:--wrap=armDCacheClean,--wrap=nwindowQueueBuffer,--wrap=bqDequeueBuffer"
         "LINKER:--wrap=svcSleepThread,--wrap=svcSendSyncRequest"
         # switch_core3.cpp: core masks without core 3 unless a rule placed the thread there.
-        "LINKER:--wrap=svcSetThreadCoreMask,--wrap=svcSetThreadPriority")
+        "LINKER:--wrap=svcSetThreadCoreMask,--wrap=svcSetThreadPriority"
+        # switch_malloc.cpp
+        "LINKER:--wrap=malloc,--wrap=free,--wrap=calloc,--wrap=realloc"
+        "LINKER:--wrap=__malloc_lock,--wrap=__malloc_unlock")
 endif()
 
 function(rexglue_switch_configure_target target_name)

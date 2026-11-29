@@ -131,7 +131,30 @@ static const uint32_t kSpirvGlowSmooth[1] = {0};
 // libnx (declared here: switch.h is kept out of this file). romfsInit is a static inline wrapper of this one in
 // romfs_dev.h, so it has no symbol to link against.
 extern "C" uint32_t romfsMountSelf(const char* name);
+#if defined(__SWITCH__)
+extern "C" void armDCacheClean(void* address, size_t size);  // libnx
+// Our NVK's vertex decode (nvk_lower_xenos_vertex, patches/mesa-mw2nx.patch): linking fails without it.
+extern "C" const uint32_t nvk_mw2nx_xenos_vertex_decode;
+// Our Mesa (vk_pipeline_cache.c): non-zero = the cache's save leaves out what this session never read.
+extern "C" uint32_t vk_mw2nx_pipeline_cache_drop_unread;
+// SDK guest_memory_switch.cpp: the device-mappable shadow alias of a guest range inside one committed chunk.
+extern "C" void* RexGmShadowRange(uint64_t window_address, size_t length);
+// SDK switch_malloc.cpp: lock-free small blocks for this thread (compile threads), and the totals.
+extern "C" void RexSwitchMallocCache(bool on);
+extern "C" void RexSwitchMallocStats(uint64_t* hits, uint64_t* misses, uint64_t* spun, uint64_t* slept);
 #endif
+#endif
+
+namespace {
+// A pipeline compile thread's small blocks without newlib's malloc lock, for its lifetime (switch_malloc.cpp; run
+// mw2sp_067: ~90 % of the precompile threads' samples waited for that lock).
+struct CompileThreadMalloc {
+#if defined(__SWITCH__)
+  CompileThreadMalloc() { RexSwitchMallocCache(true); }
+  ~CompileThreadMalloc() { RexSwitchMallocCache(false); }
+#endif
+};
+}  // namespace
 
 /*
  * The final composite the renderer recognizes by hash (kHashComposite) is a single full-screen quad with
@@ -1188,6 +1211,12 @@ REXCVAR_DEFINE_BOOL(mw2mp_native_vertex_cache_first, true, "MW2",
                     "Native renderer: a vertex binding asks the vertex cache by write stamps before the same-frame "
                     "dedupe (a cache hit skips the dedupe). false = the dedupe first, as before")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(mw2mp_native_vertex_in_place, true, "MW2",
+                    "Native renderer: vertex data no write touched for a few submissions is read by the GPU where the "
+                    "guest keeps it (guest memory imported in 4 MB pieces), byte-swapped and decoded by the vertex "
+                    "shader (our NVK); no copy, no cache lookup. Copies keep the guest's byte order. false = every "
+                    "binding copied and swapped by the CPU, as before")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_BOOL(mw2mp_native_vertex_cache_first_ab, false, "MW2",
                     "Test, with mw2mp_benchmark_ab_s: A/B factor 1 is mw2mp_native_vertex_cache_first")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
@@ -1757,7 +1786,11 @@ constexpr VkDeviceSize kSizeShared = VkDeviceSize(4) << 20;  // per work slot (t
 constexpr const char* kFolderCache = MW2MP_NATIVE_CACHE_FOLDER;
 constexpr const char* kFilePipelines = "mw2mp_native_pipelines.bin";
 constexpr uint32_t kMagicFilePipelines = 0x43505A42u;  // "BZPC" in little-endian
-constexpr uint32_t kVersionFilePipelines = 1;
+// 2: NVK compiles vertex and fragment stages apart (patches/mesa-mw2nx.patch, disable_lto). A file of version 1 keeps
+// its list, and its cache is left unread: none of its binaries would be found, and loading them (170 MB in run
+// mw2sp_067) only takes memory.
+constexpr uint32_t kVersionFilePipelines = 2;
+constexpr uint32_t kVersionFilePipelinesListOnly = 1;
 constexpr size_t kHeaderFilePipelines = 2 * sizeof(uint32_t) + 2 * sizeof(uint64_t);
 // The two files of the older layout, next to the NRO: if the single file does not exist yet they are read
 // once (so an existing cache is not lost) and deleted when the single file is written.
@@ -1768,7 +1801,7 @@ constexpr const char* kFileListOld = "mw2mp_native_pipelines_list.bin";
 constexpr uint32_t kMagicListPipelines = 0x4C505A42u;  // "BZPL" in little-endian
 constexpr uint32_t kVersionListPipelines = 1;
 constexpr size_t kHeaderList = 4 * sizeof(uint32_t);
-constexpr size_t kMaxRegistersList = 4096;
+constexpr size_t kMaxRegistersList = 8192;  // ~5,100 across the campaign: a dropped record would lose its cache entry when the save drops what is unread
 // 296 bytes: shader_common.h (g_NdcScale at +280 and g_NdcOffset at +288).
 // Shared constants: texture and sampler indices (0-63), booleans, texcoords, half pixel, alpha threshold
 // (68) and function (69), NDC (64-73) and g_InputRemap for the 16 locations (74-89).
@@ -2800,6 +2833,45 @@ struct VertexAttribute {
   uint32_t offset;
 };
 
+// mw2mp_native_vertex_in_place: our NVK's vk_xenos_vertex_decode_mw2nx (patches/mesa-mw2nx.patch,
+// vk_graphics_state.h), in VkPipelineVertexInputStateCreateInfo::pNext. Same layout.
+constexpr VkStructureType kXenosVertexDecodeType = static_cast<VkStructureType>(0x4D57320A);
+struct XenosVertexDecode {
+  VkStructureType sType = kXenosVertexDecodeType;
+  const void* pNext = nullptr;
+  uint32_t location_mask = 0;  // bit per location decoded from formats[location]
+  VkFormat formats[32] = {};
+};
+
+// The raw fetch of a FormatAttribute format: its bytes as 32-bit words (all of them are 4 to 16 bytes). Every format
+// FormatAttribute can return is listed: UNDEFINED would leave a big-endian binding read as little-endian.
+VkFormat RawVertexFormat(VkFormat format) {
+  switch (format) {
+    case VK_FORMAT_R8G8B8A8_UNORM: case VK_FORMAT_R8G8B8A8_SNORM: case VK_FORMAT_R8G8B8A8_USCALED:
+    case VK_FORMAT_R8G8B8A8_SSCALED: case VK_FORMAT_R8G8B8A8_UINT: case VK_FORMAT_R8G8B8A8_SINT:
+    case VK_FORMAT_B8G8R8A8_UNORM: case VK_FORMAT_B8G8R8A8_SNORM: case VK_FORMAT_B8G8R8A8_USCALED:
+    case VK_FORMAT_B8G8R8A8_SSCALED: case VK_FORMAT_B8G8R8A8_UINT: case VK_FORMAT_B8G8R8A8_SINT:
+    case VK_FORMAT_A2B10G10R10_UNORM_PACK32: case VK_FORMAT_A2B10G10R10_SNORM_PACK32:
+    case VK_FORMAT_A2B10G10R10_USCALED_PACK32: case VK_FORMAT_A2B10G10R10_SSCALED_PACK32:
+    case VK_FORMAT_A2B10G10R10_UINT_PACK32: case VK_FORMAT_A2B10G10R10_SINT_PACK32:
+    case VK_FORMAT_R16G16_UNORM: case VK_FORMAT_R16G16_SNORM: case VK_FORMAT_R16G16_USCALED:
+    case VK_FORMAT_R16G16_SSCALED: case VK_FORMAT_R16G16_UINT: case VK_FORMAT_R16G16_SINT:
+    case VK_FORMAT_R16G16_SFLOAT: case VK_FORMAT_R32_UINT: case VK_FORMAT_R32_SINT: case VK_FORMAT_R32_SFLOAT:
+      return VK_FORMAT_R32_UINT;
+    case VK_FORMAT_R16G16B16A16_UNORM: case VK_FORMAT_R16G16B16A16_SNORM: case VK_FORMAT_R16G16B16A16_USCALED:
+    case VK_FORMAT_R16G16B16A16_SSCALED: case VK_FORMAT_R16G16B16A16_UINT: case VK_FORMAT_R16G16B16A16_SINT:
+    case VK_FORMAT_R16G16B16A16_SFLOAT: case VK_FORMAT_R32G32_UINT: case VK_FORMAT_R32G32_SINT:
+    case VK_FORMAT_R32G32_SFLOAT:
+      return VK_FORMAT_R32G32_UINT;
+    case VK_FORMAT_R32G32B32_UINT: case VK_FORMAT_R32G32B32_SINT: case VK_FORMAT_R32G32B32_SFLOAT:
+      return VK_FORMAT_R32G32B32_UINT;
+    case VK_FORMAT_R32G32B32A32_UINT: case VK_FORMAT_R32G32B32A32_SINT: case VK_FORMAT_R32G32B32A32_SFLOAT:
+      return VK_FORMAT_R32G32B32A32_UINT;
+    default:
+      return VK_FORMAT_UNDEFINED;
+  }
+}
+
 struct VertexBinding {
   uint32_t slot;   // vertex fetch constant (0-95)
   uint32_t stride;  // bytes
@@ -3108,6 +3180,7 @@ class VulkanDrawsImpl final : public VulkanDraws {
   ~VulkanDrawsImpl() override {
     StopPrewarm();  // uses the pipeline cache and the layout: first
     StopCopies();
+    StopCleaner();  // mw2mp_native_vertex_in_place; the imported pieces stay until the device goes
     StopBindings();  // in-flight vkBindImageMemory calls finish before any image is destroyed
     StopHashes();  // the hash thread writes to the upload buffer: join it before releasing that
     SaveCachePipelines();
@@ -3191,6 +3264,10 @@ class VulkanDrawsImpl final : public VulkanDraws {
     }
     for (const VertexPool& v : vpools_) {  // mw2mp_native_vertex_cache
       if (v.data) dfn_.vkUnmapMemory(device_, v.memory);
+      if (v.buffer != VK_NULL_HANDLE) dfn_.vkDestroyBuffer(device_, v.buffer, nullptr);
+      if (v.memory != VK_NULL_HANDLE) dfn_.vkFreeMemory(device_, v.memory, nullptr);
+    }
+    for (const VertexImport& v : imports_) {  // mw2mp_native_vertex_in_place
       if (v.buffer != VK_NULL_HANDLE) dfn_.vkDestroyBuffer(device_, v.buffer, nullptr);
       if (v.memory != VK_NULL_HANDLE) dfn_.vkFreeMemory(device_, v.memory, nullptr);
     }
@@ -3316,12 +3393,24 @@ class VulkanDrawsImpl final : public VulkanDraws {
       repeat_check_ = false;
       repeat_check_count_ = UINT32_MAX;
       repeat_check_texture_ = false;
+      // The short paths' own stopwatch (time_ sends its draw the full way): 1 in 64 of them, two reads each.
+      const bool time_short = stopwatches_ && !time_ && (++short_counter_ & 63) == 0;
+      const auto short_start = time_short ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
       const RepeatMatch match = time_ ? kRepeatNo : MatchRepeat(p, r);
+      const auto short_matched = time_short ? std::chrono::steady_clock::now() : short_start;
+      const auto short_done = [&](size_t path) {
+        if (time_short) {
+          short_ns_match_[path] += uint64_t((short_matched - short_start).count());
+          short_ns_[path] += uint64_t((std::chrono::steady_clock::now() - short_start).count());
+          ++short_n_[path];
+        }
+      };
       if (match == kRepeatSame) {
         const uint64_t n = ++repeat_matches_;
         if (n <= kRepeatChecks || (n & 1023) == 0) {
           repeat_check_ = true;  // the full path below compares its result with the shortcut's (CheckRepeat)
         } else if (DrawRepeat(p, r)) {
+          short_done(0);
           return true;
         }
       } else if (match == kRepeatGeometry || match == kRepeatTexture) {
@@ -3331,6 +3420,7 @@ class VulkanDrawsImpl final : public VulkanDraws {
         const bool check = n <= kRepeatChecks || (n & 1023) == 0;
         if (DrawRepeatGeometry(p, r, check, textures)) {
           ++matches;
+          short_done(textures ? 2 : 1);
           return true;
         }
         if (check && repeat_check_count_ != UINT32_MAX) {  // it fit: the full path below is compared with it
@@ -5445,6 +5535,12 @@ class VulkanDrawsImpl final : public VulkanDraws {
         AnnotateVerticesRepeated(source.address, source.bytes, uint32_t(source.order), source.data);
       }
       VkDeviceSize offset;
+      // mw2mp_native_vertex_in_place: read where the guest keeps it, before any cache or copy.
+      if (in_place_mode_ && VertexInPlace(source.data, source.order, source.bytes, source.address, offset)) {
+        offsets_vertices[b] = offset;
+        SamplerPath(41, t_binding);
+        continue;
+      }
       // The vertex cache by write stamps first, before the same-frame dedupe (run mw2sp_055, invasion: ~96 % of the
       // bindings hit the cache and only ~2 % reuse a dedupe entry, yet every binding paid the dedupe's Find and
       // Annotate, two table misses: Find alone was ~4 % of the ring thread). A cache hit is not annotated: a later
@@ -5517,7 +5613,7 @@ class VulkanDrawsImpl final : public VulkanDraws {
       } else {
         Reserve(source.bytes, 4, offset);
       }
-      const CopyJob job{source.data, upload_data_ + offset, source.bytes / 4, source.order};
+      const CopyJob job{source.data, upload_data_ + offset, source.bytes / 4, VertexOrder(source.order)};
       if (!copies_active_ || !EnqueueCopy(job)) {
         CopyVertices(job);
       }
@@ -5600,8 +5696,10 @@ class VulkanDrawsImpl final : public VulkanDraws {
       const VkDeviceSize stride = input.bindings[0].stride;
       if (bind_offsets[0] % stride == 0) {
         base_cero = CheckBaseZero(bind_offsets[0], stride, bytes0, vmin, first_vertex,
-                                  bind_buffers[0] == upload_ ? std::min(kSizeUpload, upload_size_real_)
-                                                             : vpools_[0].size);
+                                  (offsets_vertices[0] & kVertexImportTag)
+                                      ? (VkDeviceSize(1) << kImportGranuleBits)
+                                      : bind_buffers[0] == upload_ ? std::min(kSizeUpload, upload_size_real_)
+                                                                   : vpools_[0].size);
       } else {
         ++base_zero_misaligned_;
       }
@@ -6073,6 +6171,24 @@ class VulkanDrawsImpl final : public VulkanDraws {
     MW2MP_REPORT_RING("[native] C6 substages ({} timed draws; sum {:.2f} us per draw){}; constants copied: {} KB VS "
                       "and {} KB PS in 10 s",
                       sub_samples_, total, line, bytes_constants_vs_ >> 10, bytes_constants_ps_ >> 10);
+    // The short paths (1 in 64 timed): what the 80-90 % of draws that skip the full path cost inside Draw.
+    {
+      static constexpr const char* kShortNames[3] = {"repeat", "geometry variant", "texture variant"};
+      std::string paths;
+      for (size_t k = 0; k < 3; ++k) {
+        if (short_n_[k]) {
+          paths += fmt::format(" | {} {:.2f} us ({:.2f} of it matching; {} timed)", kShortNames[k],
+                               double(short_ns_[k]) / 1e3 / double(short_n_[k]),
+                               double(short_ns_match_[k]) / 1e3 / double(short_n_[k]), short_n_[k]);
+        }
+      }
+      if (!paths.empty()) {
+        MW2MP_REPORT_RING("[native] C6 short paths, us per draw inside Draw{}", paths);
+      }
+      short_ns_.fill(0);
+      short_ns_match_.fill(0);
+      short_n_.fill(0);
+    }
     bytes_constants_vs_ = bytes_constants_ps_ = 0;
     sub_ns_.fill(0);
     sub_n_.fill(0);
@@ -7132,6 +7248,9 @@ class VulkanDrawsImpl final : public VulkanDraws {
     ++epoch_upload_;
     ++frame_;
     mw2mp::page_writes::NextEpoch();  // the vertex cache's write stamps (mw2mp_page_writes.h)
+    if (in_place_mode_) {
+      cleaner_cv_.notify_one();  // mw2mp_native_vertex_in_place: the epoch just ended is cleaned (LoopCleaner)
+    }
     CloseGuardSkyFrame();
     // reflection visibility, once per submission (the guard may switch it off mid-run).
     measure_visibility_ = mw2mp::reflection_demand::MeasureVisibility();
@@ -7556,16 +7675,25 @@ class VulkanDrawsImpl final : public VulkanDraws {
     const auto held_for = std::chrono::steady_clock::now() - in_match_since_;
     const auto limit = std::chrono::seconds(warming ? std::max(hold_s, kMapWarmHoldS) : hold_s);
     if (complete_frames_ < 30 && held_for < limit) {
-      ++held_frames_;
 #if defined(MW2_CAMPAIGN) && MW2_CAMPAIGN
+      // A frame without a skipped draw is right as it is: shown, and the game goes on while the level's list
+      // compiles behind it. Run mw2sp_068: cl_ingame comes on while the mission's briefing cinematic still plays, and
+      // holding every frame froze it for 0.9-6.5 s. The game waits only for a frame that really lacks a pipeline.
+      if (!incomplete) {
+        ++shown_in_hold_;
+        return false;
+      }
+      ++held_frames_;
       WaitCompilesHeld(in_match_since_ + limit);
+#else
+      ++held_frames_;
 #endif
       return true;
     }
     hold_open_ = false;
-    REXLOG_INFO("[native] load hold: {} frames kept off screen over {:.1f} s after the match started ({:.1f} s of it "
-                "with the game held for compiles), ended by {}",
-                held_frames_, std::chrono::duration<double>(held_for).count(),
+    REXLOG_INFO("[native] load hold: {} frames kept off screen and {} whole ones shown over {:.1f} s after the match "
+                "started ({:.1f} s of it with the game held for compiles), ended by {}",
+                held_frames_, shown_in_hold_, std::chrono::duration<double>(held_for).count(),
                 std::chrono::duration<double>(held_waiting_).count(),
                 complete_frames_ < 30 ? "the time limit (draws still skipped)" : "30 complete frames, queue empty");
     return false;
@@ -7585,6 +7713,7 @@ class VulkanDrawsImpl final : public VulkanDraws {
       std::lock_guard<std::mutex> lock(compile_mutex_);
       compile_held_ = true;
     }
+    map_warm_boost_.store(true, std::memory_order_relaxed);  // the game waits: the level's compiles take the cores
     compile_cv_.notify_all();
     while ((!compile_pending_.empty() || MapWarmBusy()) && std::chrono::steady_clock::now() < deadline) {
       std::this_thread::sleep_for(std::chrono::milliseconds(4));
@@ -7594,6 +7723,7 @@ class VulkanDrawsImpl final : public VulkanDraws {
       std::lock_guard<std::mutex> lock(compile_mutex_);
       compile_held_ = false;
     }
+    map_warm_boost_.store(false, std::memory_order_relaxed);
     held_waiting_ += std::chrono::steady_clock::now() - start;
   }
 
@@ -7607,6 +7737,7 @@ class VulkanDrawsImpl final : public VulkanDraws {
       in_match_since_ = now;
       hold_open_ = true;  // HoldOutput
       held_frames_ = 0;
+      shown_in_hold_ = 0;
       complete_frames_ = 0;
       held_waiting_ = {};
     }
@@ -10511,7 +10642,8 @@ class VulkanDrawsImpl final : public VulkanDraws {
         std::memcpy(&bytes_list, file_bytes.data() + 8, 8);
         std::memcpy(&bytes_cache, file_bytes.data() + 16, 8);
       }
-      if (magic != kMagicFilePipelines || version != kVersionFilePipelines ||
+      if (magic != kMagicFilePipelines ||
+          (version != kVersionFilePipelines && version != kVersionFilePipelinesListOnly) ||
           bytes_list > file_bytes.size() || bytes_cache > file_bytes.size() ||
           kHeaderFilePipelines + bytes_list + bytes_cache != file_bytes.size()) {
         REXLOG_WARN("[native] C6: pipeline file from another version or damaged: starting from scratch");
@@ -10519,6 +10651,11 @@ class VulkanDrawsImpl final : public VulkanDraws {
       }
       const auto start = file_bytes.begin() + kHeaderFilePipelines;
       list.assign(start, start + std::ptrdiff_t(bytes_list));
+      if (version == kVersionFilePipelinesListOnly) {
+        REXLOG_INFO("[native] C6: pipeline file of version {}: its list kept, its cache ({} KB) left unread",
+                    version, bytes_cache >> 10);
+        return;
+      }
       cache.assign(start + std::ptrdiff_t(bytes_list), file_bytes.end());
       return;
     }
@@ -10732,7 +10869,18 @@ class VulkanDrawsImpl final : public VulkanDraws {
     void* handle_ = nullptr;
   };
 
+  // This session looked every listed pipeline up in the driver's cache (the precompile, or the prewarm to the list's
+  // end), so what the cache still holds unread is stale: another driver build, another vertex format.
+  bool WalkedWholeList() const {
+    return precompiled_ ||
+           (!prewarm_stop_.load(std::memory_order_relaxed) && prewarm_finished_.load(std::memory_order_acquire) &&
+            !list_file_.empty() && prewarm_until_.load(std::memory_order_acquire) >= list_file_.size());
+  }
+
   CacheBytes TakeCacheData(bool always) {
+#if defined(__SWITCH__)
+    vk_mw2nx_pipeline_cache_drop_unread = WalkedWholeList() ? 1u : 0u;  // before the size query: both see the same
+#endif
     size_t bytes = 0;
     if (cache_pipelines_ == VK_NULL_HANDLE || data_cache_(device_, cache_pipelines_, &bytes, nullptr) != VK_SUCCESS ||
         !bytes || (bytes == bytes_cache_saved_ && !always)) {
@@ -10976,6 +11124,7 @@ class VulkanDrawsImpl final : public VulkanDraws {
                 REXCVAR_GET(mw2mp_native_upload_memory));
     MeasureMemoryUpload();
     CreateSharedSeparate();
+    InitInPlace();  // mw2mp_native_vertex_in_place: before any pipeline (the vertex input depends on it)
     CreateVertexPools();  // mw2mp_native_vertex_cache
     UseSlot(0);
     return true;
@@ -10991,13 +11140,307 @@ class VulkanDrawsImpl final : public VulkanDraws {
   static constexpr uint64_t kVertexPoolRest = 8;
 
   void ResolveVertexBinding(VkDeviceSize tagged, VkBuffer upload, VkBuffer& buffer, VkDeviceSize& offset) const {
-    if (tagged & kVertexPoolTag) {
+    if (tagged & kVertexImportTag) {  // mw2mp_native_vertex_in_place: guest memory where it is
+      buffer = imports_[(tagged >> 32) & (kImportGranules - 1)].buffer;
+      offset = tagged & 0xFFFFFFFFu;
+    } else if (tagged & kVertexPoolTag) {
       buffer = vpools_[(tagged & kVertexPoolIndex) ? 1 : 0].buffer;
       offset = tagged & kVertexOffsetMask;
     } else {
       buffer = upload;
       offset = tagged;
     }
+  }
+
+  // --- mw2mp_native_vertex_in_place (see the cvar) ------------------------------------------------------------------
+  /*
+   * Why. On the Xbox 360 the GPU read vertex data where the game left it, swapping bytes as it fetched. Here every
+   * binding was copied and swapped by the CPU into a GPU buffer, or looked up in the vertex cache's persistent copies:
+   * ~45 % of the ring's draws went through that lookup and run mw2sp_064 (Spec Ops rooftop, split screen) still copied
+   * 450 MB per 10 s (291 MB of it pool refills of 25 MB distinct) at ~0.3 of a core.
+   *
+   * How. Guest physical memory is imported as GPU memory (VK_EXT_external_memory_host) in 4 MB pieces, each the first
+   * time a draw needs it. A binding whose pages no write stamped for kInPlaceAge submissions (mw2mp_page_writes.h)
+   * and that lies in one piece is bound there: no copy, no cache. NVK fetches its words raw and the vertex shader
+   * swaps and decodes them (nvk_lower_xenos_vertex, patches/mesa-mw2nx.patch), so every binding has to hold the
+   * guest's k8in32 words: the copies that remain keep them too (VertexOrder). Only k8in32 fetches go in place.
+   *
+   * CPU caches. Imported pages are CPU-cached and the GPU reads RAM: a piece is cleaned whole when imported, and from
+   * then on a thread cleans every page of an imported piece that a write stamps (LoopCleaner), each epoch's pages once
+   * the epoch is over, with two epochs of overlap for a writer that read the epoch before it stamped. A binding goes
+   * in place only once the cleaner has passed its age (cleaned_through_).
+   *
+   * Guard. Writers we do not hook do not stamp. The first kInPlaceChecks bindings in place, then 1 in 256, keep the
+   * hash of their bytes; a later sample of the same range, still unstamped, that hashes differently marks its region
+   * volatile (copied from then on) and counts in the report.
+   */
+  static constexpr VkDeviceSize kVertexImportTag = VkDeviceSize(1) << 63;  // piece in bits 32-38, offset below
+  static constexpr uint32_t kImportGranuleBits = 22;                      // 4 MB
+  static constexpr uint32_t kImportGranules = 1u << (29 - kImportGranuleBits);
+  static constexpr uint32_t kInPlaceAge = 6;  // submissions (3 a frame): ~2 frames without a stamped write
+  static constexpr uint64_t kInPlaceChecks = 4000;
+
+  // The byte order a copy of vertex data is made with: as the guest asks without in-place mode; with it, whatever
+  // leaves the guest's words as k8in32 would (the four orders compose as XOR: k8in32 data is copied as is).
+  xenos::Endian VertexOrder(xenos::Endian order) const {
+    return in_place_mode_ ? static_cast<xenos::Endian>(uint32_t(order) ^ uint32_t(xenos::Endian::k8in32)) : order;
+  }
+
+  void InitInPlace() {
+    in_place_mode_ = false;
+#if defined(__SWITCH__)
+    const char* off = nullptr;
+    host_pointer_properties_ = reinterpret_cast<PFN_vkGetMemoryHostPointerPropertiesEXT>(
+        vulkan_device_->vulkan_instance()->functions().vkGetDeviceProcAddr(device_,
+                                                                          "vkGetMemoryHostPointerPropertiesEXT"));
+    if (!REXCVAR_GET(mw2mp_native_vertex_in_place)) {
+      off = "off (mw2mp_native_vertex_in_place = false)";
+    } else if (nvk_mw2nx_xenos_vertex_decode != 1) {
+      off = "OFF: this NVK does not decode big-endian vertices";
+    } else if (!vulkan_device_->extensions().ext_EXT_external_memory_host || !host_pointer_properties_) {
+      off = "OFF: no VK_EXT_external_memory_host";
+    } else if (mw2mp::gpu_skin::RendererOn()) {
+      off = "OFF: GPU skinning writes little-endian vertices";
+    }
+    if (off) {
+      REXLOG_INFO("[native] C6 vertices in place: {}", off);
+      return;
+    }
+    in_place_mode_ = true;
+    mw2mp::page_writes::Enable(true);  // the stamps decide what goes in place
+    try {
+      cleaner_ = std::thread([this] {
+        rex::thread::set_current_thread_name("MW2 vertex clean");
+        LoopCleaner();
+      });
+    } catch (const std::system_error& error) {
+      in_place_mode_ = false;
+      REXLOG_ERROR("[native] C6 vertices in place: OFF, no cleaner thread ({})", error.what());
+      return;
+    }
+    REXLOG_INFO("[native] C6 vertices in place (mw2mp_native_vertex_in_place): on; guest memory imported in {} MB "
+                "pieces, bindings unwritten for {} submissions, NVK decodes",
+                1u << (kImportGranuleBits - 20), kInPlaceAge);
+#endif
+  }
+
+  void StopCleaner() {
+    if (!cleaner_.joinable()) {
+      return;
+    }
+    {
+      std::lock_guard<std::mutex> lock(cleaner_mutex_);
+      cleaner_stop_ = true;
+    }
+    cleaner_cv_.notify_one();
+    cleaner_.join();
+  }
+
+  // Cleans from the CPU caches the pages of imported pieces that a write stamped, epoch by epoch (see above).
+  void LoopCleaner() {
+#if defined(__SWITCH__)
+    namespace pw = mw2mp::page_writes;
+    uint32_t from = pw::Epoch();
+    uint32_t seen = 0;
+    while (true) {
+      {
+        std::unique_lock<std::mutex> lock(cleaner_mutex_);
+        cleaner_cv_.wait_for(lock, std::chrono::milliseconds(8),
+                             [&] { return cleaner_stop_ || pw::Epoch() != seen; });
+        if (cleaner_stop_) {
+          return;
+        }
+      }
+      const uint32_t to = pw::Epoch();
+      seen = to;
+      uint32_t lo = from > 2 ? from - 2 : 0;
+      lo = std::min(lo, import_epoch_min_.exchange(UINT32_MAX, std::memory_order_acq_rel));
+      const auto t0 = std::chrono::steady_clock::now();
+      uint64_t pages = 0;
+      for (uint32_t w = 0; w < 2; ++w) {
+        uint64_t bits = imported_[w].load(std::memory_order_acquire);
+        while (bits) {
+          const uint32_t g = w * 64 + uint32_t(std::countr_zero(bits));
+          bits &= bits - 1;
+          const uint32_t r0 = g << (kImportGranuleBits - 16);
+          for (uint32_t r = r0; r < r0 + (1u << (kImportGranuleBits - 16)); ++r) {
+            if (pw::g_regions[r].load(std::memory_order_acquire) < lo) {
+              continue;
+            }
+            for (uint32_t p = r << 4; p < (r << 4) + 16; ++p) {
+              const uint32_t s = pw::g_stamps[p].load(std::memory_order_acquire);
+              if (s >= lo && s < to) {  // UINT32_MAX (volatile) never goes in place: not cleaned
+                // Through the alias: always mapped (a view page may be unmapped by a protection).
+                armDCacheClean(imports_[g].shadow + ((p << 12) & ((1u << kImportGranuleBits) - 1)), 4096);
+                ++pages;
+              }
+            }
+          }
+        }
+      }
+      cleaned_through_.store(to, std::memory_order_release);
+      from = to;
+      cleaner_pages_.fetch_add(pages, std::memory_order_relaxed);
+      cleaner_ns_.fetch_add(uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                         std::chrono::steady_clock::now() - t0).count()),
+                            std::memory_order_relaxed);
+    }
+#endif
+  }
+
+  // Imports piece g of guest physical memory (state 1) or gives up on it for the session (state 2).
+  void ImportGranule(uint32_t g) {
+    VertexImport& im = imports_[g];
+    im.state = 2;
+#if defined(__SWITCH__)
+    const auto t0 = std::chrono::steady_clock::now();
+    constexpr VkDeviceSize bytes = VkDeviceSize(1) << kImportGranuleBits;
+    // Run mw2sp_067: importing the view failed in the kernel's GPU map (0x275C) for every piece: a view is
+    // svcMapProcessMemory memory (SharedCode), which a device may not map. The chunk's code alias may.
+    uint8_t* const host = static_cast<uint8_t*>(
+        RexGmShadowRange(reinterpret_cast<uint64_t>(memory_->TranslatePhysical(g << kImportGranuleBits)), bytes));
+    const char* failed = nullptr;
+    VkMemoryHostPointerPropertiesEXT properties{VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT};
+    uint32_t type = 0;
+    if (host == nullptr) {
+      failed = "not inside one committed chunk";
+    } else if (host_pointer_properties_(device_, VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT, host,
+                                        &properties) != VK_SUCCESS ||
+               !properties.memoryTypeBits) {
+      failed = "no memory type";
+    } else {
+      type = uint32_t(std::countr_zero(properties.memoryTypeBits));
+      VkImportMemoryHostPointerInfoEXT import{VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT};
+      import.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
+      import.pHostPointer = host;
+      VkMemoryAllocateInfo reserve{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+      reserve.pNext = &import;
+      reserve.allocationSize = bytes;
+      reserve.memoryTypeIndex = type;
+      VkExternalMemoryBufferCreateInfo external{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO};
+      external.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
+      VkBufferCreateInfo info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+      info.pNext = &external;
+      info.size = bytes;
+      info.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
+      info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+      if (dfn_.vkAllocateMemory(device_, &reserve, nullptr, &im.memory) != VK_SUCCESS) {
+        im.memory = VK_NULL_HANDLE;
+        failed = "vkAllocateMemory with the host pointer";
+      } else if (dfn_.vkCreateBuffer(device_, &info, nullptr, &im.buffer) != VK_SUCCESS) {
+        im.buffer = VK_NULL_HANDLE;
+        failed = "vkCreateBuffer";
+      } else if (dfn_.vkBindBufferMemory(device_, im.buffer, im.memory, 0) != VK_SUCCESS) {
+        failed = "vkBindBufferMemory";
+      }
+    }
+    if (failed) {
+      if (im.buffer != VK_NULL_HANDLE) dfn_.vkDestroyBuffer(device_, im.buffer, nullptr);
+      if (im.memory != VK_NULL_HANDLE) dfn_.vkFreeMemory(device_, im.memory, nullptr);
+      im.buffer = VK_NULL_HANDLE;
+      im.memory = VK_NULL_HANDLE;
+      ++imports_failed_;
+      if (imports_failed_ <= 8) {
+        REXLOG_WARN("[native] C6 vertices in place: guest {:08X}-{:08X} not imported ({}): its bindings are copied",
+                    g << kImportGranuleBits, ((g + 1) << kImportGranuleBits) - 1, failed);
+      }
+      return;
+    }
+    im.shadow = host;
+    armDCacheClean(host, size_t(bytes));  // everything written before; the cleaner takes over from this epoch
+    for (uint32_t e = import_epoch_min_.load(std::memory_order_relaxed), now = mw2mp::page_writes::Epoch();
+         now < e && !import_epoch_min_.compare_exchange_weak(e, now, std::memory_order_acq_rel);) {
+    }
+    imported_[g >> 6].fetch_or(uint64_t(1) << (g & 63), std::memory_order_release);
+    im.state = 1;
+    ++imports_made_;
+    ns_import_ += uint64_t(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
+    if (imports_made_ <= 4) {
+      REXLOG_INFO("[native] C6 vertices in place: guest {:08X}-{:08X} imported (memory type {}) in {:.2f} ms",
+                  g << kImportGranuleBits, ((g + 1) << kImportGranuleBits) - 1, type, double(ns_import_) / 1e6);
+    }
+#endif
+  }
+
+  // The binding's place in an imported piece, if it can be read there (see above).
+  bool VertexInPlace(const uint8_t* data, xenos::Endian order, uint32_t bytes, uint64_t address,
+                     VkDeviceSize& tagged) {
+    namespace pw = mw2mp::page_writes;
+    if (order != xenos::Endian::k8in32) {
+      ++inplace_miss_order_;
+      return false;
+    }
+    const uint32_t a = uint32_t(address);
+    const uint32_t g = a >> kImportGranuleBits;
+    if (((a + bytes - 1) >> kImportGranuleBits) != g || g >= kImportGranules) {
+      ++inplace_miss_edge_;
+      return false;
+    }
+    const uint32_t epoch = pw::Epoch();
+    const uint32_t since = epoch > kInPlaceAge ? epoch - kInPlaceAge : 0;
+    if (since == 0 || cleaned_through_.load(std::memory_order_acquire) < since + 2) {
+      ++inplace_miss_cleaner_;
+      return false;
+    }
+    if (!pw::Unchanged(a, bytes, since)) {
+      ++inplace_miss_written_;
+      return false;
+    }
+    VertexImport& im = imports_[g];
+    if (im.state == 0) {
+      ImportGranule(g);
+    }
+    if (im.state != 1) {
+      ++inplace_miss_import_;
+      return false;
+    }
+    const uint64_t n = ++inplace_sampled_;
+    if (n <= kInPlaceChecks || (n & 255) == 0) {
+      InPlaceCheck& c = inplace_checks_[(a * 0x9E3779B1u) >> (32 - 12)];
+      const uint64_t hash = XXH3_64bits(data, bytes);
+      if (c.address == a && c.bytes == bytes && pw::Unchanged(a, bytes, c.epoch)) {
+        ++inplace_checked_;
+        if (c.hash != hash) {
+          ++inplace_unstamped_;
+          if (inplace_unstamped_ <= 8) {
+            REXLOG_WARN("[native] C6 vertices in place: {:08X} ({} bytes) changed without a write stamp: its region "
+                        "is copied from now on",
+                        a, bytes);
+          }
+          pw::MarkVolatile(a, bytes);
+#if defined(__SWITCH__)
+          armDCacheClean(const_cast<uint8_t*>(data), bytes);
+#endif
+          c = {};
+          return false;
+        }
+      } else {
+        c = {a, bytes, hash, epoch};
+      }
+    }
+    tagged = kVertexImportTag | (VkDeviceSize(g) << 32) | (a & ((1u << kImportGranuleBits) - 1));
+    ++inplace_bindings_;
+    inplace_bytes_ += bytes;
+    return true;
+  }
+
+  void ReportInPlace() {
+    if (!in_place_mode_) {
+      return;
+    }
+    MW2MP_REPORT_RING("[native] C6 vertices in place, last 10 s: {} bindings ({:.1f} MB not copied); not in place: {} "
+                      "byte order, {} across a piece's edge, {} written (or volatile), {} cleaner behind, {} piece not "
+                      "imported; {} pieces imported ({} failed, {:.1f} ms in all); cleaner: {} pages ({:.1f} ms); guard: "
+                      "{} checked, {} changed without a stamp (total)",
+                      inplace_bindings_, double(inplace_bytes_) / 1048576.0, inplace_miss_order_, inplace_miss_edge_,
+                      inplace_miss_written_, inplace_miss_cleaner_, inplace_miss_import_, imports_made_,
+                      imports_failed_, double(ns_import_) / 1e6,
+                      cleaner_pages_.exchange(0, std::memory_order_relaxed),
+                      double(cleaner_ns_.exchange(0, std::memory_order_relaxed)) / 1e6, inplace_checked_,
+                      inplace_unstamped_);
+    inplace_bindings_ = inplace_bytes_ = 0;
+    inplace_miss_order_ = inplace_miss_edge_ = inplace_miss_written_ = inplace_miss_cleaner_ = inplace_miss_import_ = 0;
   }
 
   void CreateVertexPools() {
@@ -11168,7 +11611,7 @@ class VulkanDrawsImpl final : public VulkanDraws {
       return false;
     }
     VertexPool& pool = vpools_[vpool_];
-    const CopyJob job{data, pool.data + at, bytes / 4, order};
+    const CopyJob job{data, pool.data + at, bytes / 4, VertexOrder(order)};
     if (!copies_active_ || !EnqueueCopy(job)) {
       CopyVertices(job);
     }
@@ -11254,7 +11697,7 @@ class VulkanDrawsImpl final : public VulkanDraws {
       return false;
     }
     VertexPool& pool = vpools_[vpool_];
-    const CopyJob job{data, pool.data + at, bytes / 4, order};
+    const CopyJob job{data, pool.data + at, bytes / 4, VertexOrder(order)};
     if (!copies_active_ || !EnqueueCopy(job)) {
       CopyVertices(job);
     }
@@ -11941,7 +12384,7 @@ class VulkanDrawsImpl final : public VulkanDraws {
     }
     WaitUploads();
     vcache_scratch_.resize(bytes);
-    CopyVertices(CopyJob{data, vcache_scratch_.data(), bytes / 4, order});
+    CopyVertices(CopyJob{data, vcache_scratch_.data(), bytes / 4, VertexOrder(order)});
     ++vcache_checked_;
     if (std::memcmp(vcache_scratch_.data(), pool_copy, bytes) != 0) {
       vcache_off_ = true;
@@ -11960,6 +12403,7 @@ class VulkanDrawsImpl final : public VulkanDraws {
       return;
     }
     vcache_report_ = now;
+    ReportInPlace();  // mw2mp_native_vertex_in_place
     MW2MP_REPORT_RING("[native] C6 vertex cache (mw2mp_native_vertex_cache, {}), last 10 s: {} hits ({:.1f} MB not "
                       "copied), {} new copies in the pools ({:.1f} MB; {} refills after a switch), {} changed or new ranges copied as usual; "
                       "hashed {:.1f} MB in {:.1f} ms; pool {} at {:.1f} of {} MB, {} switches, {} times full; {} "
@@ -14577,6 +15021,8 @@ class VulkanDrawsImpl final : public VulkanDraws {
   RepeatDraw repeat_;
   uint64_t repeat_matches_ = 0, repeat_checks_ = 0, repeat_offsets_moved_ = 0;  // since start
   uint64_t repeat_hits_ = 0;                                                  // report interval
+  uint32_t short_counter_ = 0;  // the short paths' stopwatch (1 in 64)
+  std::array<uint64_t, 3> short_ns_{}, short_ns_match_{}, short_n_{};  // repeat, geometry, texture
   std::array<uint64_t, kRepeatMissCount> repeat_misses_{};
   uint64_t repeat_fetch_texture_ = 0, repeat_fetch_unread_ = 0, repeat_fetch_vertex_ = 0;  // kRepeatMissFetch split
   std::array<uint64_t, kRepeatRegisterCount> repeat_misses_register_{};
@@ -17120,11 +17566,20 @@ class VulkanDrawsImpl final : public VulkanDraws {
       bindings.push_back({i, input.bindings[i].stride, VK_VERTEX_INPUT_RATE_VERTEX});
     }
     std::vector<VkVertexInputAttributeDescription> attributes;
+    // mw2mp_native_vertex_in_place: every vertex buffer holds the guest's k8in32 words (copies too, see
+    // VertexOrder), fetched raw; NVK swaps and decodes the real format in the shader.
+    XenosVertexDecode decode{};
     for (const VertexAttribute& a : input.attributes) {
-      attributes.push_back({a.location, a.binding, a.format, a.offset});
+      const VkFormat raw = in_place_mode_ ? RawVertexFormat(a.format) : VK_FORMAT_UNDEFINED;
+      if (raw != VK_FORMAT_UNDEFINED && a.location < 32) {
+        decode.location_mask |= uint32_t(1) << a.location;
+        decode.formats[a.location] = a.format;
+      }
+      attributes.push_back({a.location, a.binding, raw != VK_FORMAT_UNDEFINED ? raw : a.format, a.offset});
     }
     VkPipelineVertexInputStateCreateInfo vertices{};
     vertices.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
+    vertices.pNext = decode.location_mask ? &decode : nullptr;
     vertices.vertexBindingDescriptionCount = uint32_t(bindings.size());
     vertices.pVertexBindingDescriptions = bindings.data();
     vertices.vertexAttributeDescriptionCount = uint32_t(attributes.size());
@@ -17460,16 +17915,36 @@ class VulkanDrawsImpl final : public VulkanDraws {
     const auto start = std::chrono::steady_clock::now();
     const auto work = [this, library, start, name = map_](uint32_t index) {
       rex::thread::set_current_thread_name("MW2 map pipelines");
+      const CompileThreadMalloc compile_malloc;
 #if REX_PLATFORM_SWITCH
-      RexSwitchSetCurrentThreadPriorityOk(0x2E);  // as the precompile: below the UI thread and the ring
+      // While the level loads, below the game's threads (0x3B; the NSP's NPDM allows down to 0x3F): the loading
+      // cinematic and the load itself keep their cores, the compiles take what is left. Once the load hold stops
+      // the game (WaitCompilesHeld), as the precompile: below the UI thread and the ring. Without 0x3C (a launch
+      // whose NPDM stops at 0x3B), always the latter.
       RexSwitchSetCurrentThreadCore(int(index % 3));
+      int32_t priority = 0;
+      const auto keep_priority = [&] {
+#if defined(MW2_CAMPAIGN) && MW2_CAMPAIGN
+        const int32_t want = map_warm_boost_.load(std::memory_order_relaxed) ? 0x2E : 0x3C;
+#else
+        const int32_t want = 0x2E;  // multiplayer: the match cannot wait, nor go without its pipelines for long
+#endif
+        if (want != priority && !RexSwitchSetCurrentThreadPriorityOk(int(want))) {
+          RexSwitchSetCurrentThreadPriorityOk(0x2E);
+          priority = 0x2E;
+          return;
+        }
+        priority = want;
+      };
 #else
       (void)index;
+      const auto keep_priority = [] {};
 #endif
       {
         Warmer warmer(*this, *library);
         const size_t n = map_warm_records_.size();
         for (size_t i; !map_warm_stop_.load(std::memory_order_relaxed) &&
+                       (keep_priority(), true) &&
                        (i = map_warm_next_.fetch_add(1, std::memory_order_relaxed)) < n;) {
           uint64_t ns = 0;
           bool compiled = false;
@@ -17774,6 +18249,7 @@ class VulkanDrawsImpl final : public VulkanDraws {
   // match is on, only into the driver's cache (it writes no state), and stops where the first thread has been.
   void LoopPrewarm(bool helper) {
     rex::thread::set_current_thread_name(helper ? "MW2 pipeline prewarm 2" : "MW2 pipeline prewarm");
+    const CompileThreadMalloc compile_malloc;
     int32_t priority = -1;
 #if REX_PLATFORM_SWITCH
     // The lowest priority the system accepts, and never above the guest's (0x3B): compiling at the priority
@@ -17903,6 +18379,7 @@ class VulkanDrawsImpl final : public VulkanDraws {
     std::atomic<uint64_t> ns_compiled{0}, ns_cached{0};
     const auto work = [&](uint32_t index) {
       rex::thread::set_current_thread_name("MW2 pipeline precompile");
+      const CompileThreadMalloc compile_malloc;
 #if REX_PLATFORM_SWITCH
       // Below the UI thread (0x2C), which draws the screen, and the ring (0x2D); one core each.
       RexSwitchSetCurrentThreadPriorityOk(0x2E);
@@ -17971,6 +18448,15 @@ class VulkanDrawsImpl final : public VulkanDraws {
                 compiled.load() ? double(ns_compiled.load()) / 1e6 / double(compiled.load()) : 0.0, cached,
                 cached ? double(ns_cached.load()) / 1e6 / double(cached) : 0.0, no_shader.load(),
                 other_mode.load(), failed.load());
+#if defined(__SWITCH__)
+    {
+      uint64_t hits = 0, misses = 0, spun = 0, slept = 0;
+      RexSwitchMallocStats(&hits, &misses, &spun, &slept);
+      REXLOG_INFO("[native] C6 precompile malloc: {} small blocks from the threads' caches, {} from newlib; the lock "
+                  "taken after spinning {} times, after sleeping {} times",
+                  hits, misses, spun, slept);
+    }
+#endif
     // What it compiled goes into the pipelines file now (in slices, while the game starts), and with it the stamp
     // file; a list found whole in the cache only needs the stamp file.
     pipelines_no_save_ += compiled.load();
@@ -19367,6 +19853,35 @@ class VulkanDrawsImpl final : public VulkanDraws {
   std::unique_ptr<VertexCacheTags[]> vcache_tags_;  // aligned by new (C++17); one per set
   std::vector<uint8_t> vcache_scratch_;
   bool vcache_ready_ = false, vcache_active_ = false, vcache_off_ = false, vcache_coherent_ = false;
+  // mw2mp_native_vertex_in_place (InitInPlace, before any pipeline is created).
+  bool in_place_mode_ = false;
+  PFN_vkGetMemoryHostPointerPropertiesEXT host_pointer_properties_ = nullptr;
+  struct VertexImport {
+    VkDeviceMemory memory = VK_NULL_HANDLE;
+    VkBuffer buffer = VK_NULL_HANDLE;
+    uint8_t* shadow = nullptr;  // the imported alias (RexGmShadowRange); cleaned through it
+    uint8_t state = 0;  // 0 not tried, 1 imported, 2 failed
+  };
+  std::array<VertexImport, kImportGranules> imports_{};
+  std::atomic<uint64_t> imported_[2] = {};  // bit per imported piece, for the cleaner
+  std::atomic<uint32_t> import_epoch_min_{UINT32_MAX};
+  std::atomic<uint32_t> cleaned_through_{0};  // every page stamped before this epoch is clean
+  std::atomic<uint64_t> cleaner_pages_{0}, cleaner_ns_{0};
+  std::thread cleaner_;
+  std::mutex cleaner_mutex_;
+  std::condition_variable cleaner_cv_;
+  bool cleaner_stop_ = false;
+  struct InPlaceCheck {
+    uint32_t address = 0;
+    uint32_t bytes = 0;
+    uint64_t hash = 0;
+    uint32_t epoch = 0;
+  };
+  std::array<InPlaceCheck, 4096> inplace_checks_{};
+  uint64_t inplace_bindings_ = 0, inplace_bytes_ = 0, inplace_sampled_ = 0, inplace_checked_ = 0;
+  uint64_t inplace_unstamped_ = 0, inplace_miss_order_ = 0, inplace_miss_edge_ = 0, inplace_miss_written_ = 0;
+  uint64_t inplace_miss_cleaner_ = 0, inplace_miss_import_ = 0, imports_made_ = 0, imports_failed_ = 0;
+  uint64_t ns_import_ = 0;
   bool vcache_by_writes_ = false;  // mw2mp_native_vertex_cache_by_writes
   bool vcache_first_ = true;       // mw2mp_native_vertex_cache_first (UploadVertices)
   bool vcache_lookup_only_ = false;  // VertexCacheByWrites: hits only, no seen mark and no pool fill (cache first)
@@ -19805,6 +20320,7 @@ class VulkanDrawsImpl final : public VulkanDraws {
   std::vector<std::thread> map_warm_threads_;
   std::atomic<size_t> map_warm_next_{0};
   std::atomic<uint32_t> map_warm_running_{0};
+  std::atomic<bool> map_warm_boost_{false};  // WaitCompilesHeld: the map warm threads above the game
   std::atomic<uint32_t> map_warm_compiled_{0};
   std::atomic<bool> map_warm_stop_{false};
   uint32_t list_no_save_ = 0;
@@ -19882,6 +20398,7 @@ class VulkanDrawsImpl final : public VulkanDraws {
   // The load window (UpdateLoadWindow) and the shaders SpirvOf read at once in it; all the ring's.
   bool load_window_ = true, in_match_previous_ = false;
   bool hold_open_ = false;  // HoldOutput
+  uint32_t shown_in_hold_ = 0;  // HoldOutput: frames without a skipped draw shown during the hold (campaign)
   uint64_t skipped_at_output_ = 0, held_frames_ = 0, complete_frames_ = 0;
   uint32_t incomplete_held_ = 0;  // mw2mp_native_hold_incomplete_frames: frames in a row repeated
   uint64_t incomplete_held_total_ = 0;

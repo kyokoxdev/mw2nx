@@ -60,6 +60,7 @@ REXCVAR_DEFINE_INT32(mw2mp_native_test_precompile_screen_s, 0, "MW2",
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DECLARE(bool, mw2mp_native_test_fresh_pipelines);
 REXCVAR_DECLARE(std::string, mw2mp_native_prewarm_lists);
+REXCVAR_DECLARE(bool, mw2mp_native_vertex_in_place);
 
 namespace mw2mp::native::precompile {
 namespace {
@@ -67,7 +68,9 @@ namespace {
 using Clock = std::chrono::steady_clock;
 namespace fs = std::filesystem;
 
-constexpr uint32_t kStampVersion = 1;
+// Bump when this build creates its pipelines differently (BuildId is still "dev" on the Switch): 2 = raw vertex
+// formats that NVK decodes (mw2mp_native_vertex_in_place); 3 = NVK compiles vertex and fragment stages apart.
+constexpr uint32_t kStampVersion = 3;
 constexpr const char* kFileOk = "mw2mp_native_pipelines.ok";
 constexpr const char* kFilePipelines = "mw2mp_native_pipelines.bin";  // as in mw2mp_native_draws.cpp
 
@@ -131,6 +134,8 @@ uint64_t ComputeStamp(const rex::ui::vulkan::VulkanDevice* device, const NativeS
   std::string bytes;
   const auto add = [&](const void* data, size_t size) { bytes.append(static_cast<const char*>(data), size); };
   add(&kStampVersion, sizeof(kStampVersion));
+  const bool in_place = REXCVAR_GET(mw2mp_native_vertex_in_place);  // its pipelines take raw vertex formats
+  add(&in_place, sizeof(in_place));
   bytes += mw2mp::BuildId();
   bytes += '\n';
   if (device) {
