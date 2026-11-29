@@ -129,9 +129,9 @@ them with `appletExecuteProgram`, passing the Switch user along so both programs
 
 ```bash
 # tag the release commit first: the in-game version is `git describe` at configure time
-git tag v1.0.2            # local only; push it when the release goes out
+git tag v1.0.3            # local only; push it when the release goes out
 # the LTO+PGO builds of both programs from that tag, then:
-python3 -I tools/make_nsp.py --version 1.0.2
+python3 -I tools/make_nsp.py --version 1.0.3
 ```
 
 `make_nsp.py` refuses ELFs whose embedded version is not exactly `--version` (an untagged or older build says
@@ -144,7 +144,7 @@ python3 -I tools/make_nsp.py --version 1.0.2
 | Your console's keys | `--keys` (default `docs/prod.keys`): the NCAs are encrypted with the builder's own keys |
 | An icon | `--icon` (default `docs/images/icon.jpg`) |
 
-The output is `<data>/nsp/mw2nx-1.0.2-01F2D6C0A9E40000.nsp`. The keys and the icon are local files and are never
+The output is `<data>/nsp/mw2nx-1.0.3-01F2D6C0A9E40000.nsp`. The keys and the icon are local files and are never
 committed (both paths are git-ignored); the NSP contains no game data.
 
 **Installed, the program uses its own folder**, `sdmc:/atmosphere/contents/01F2D6C0A9E40000/`, for `game/`, `update/`,
@@ -154,15 +154,15 @@ are the console's save data of the application (32 MB with a 16 MB journal). `ap
 
 ## The setup kit
 
-The release's second file, `mw2nx-setup-1.0.2.zip`, is what players run on their PC (Windows or Linux, Python 3.11
+The release's second file, `mw2nx-setup-1.0.3.zip`, is what players run on their PC (Windows or Linux, Python 3.11
 or later): `mw2nx_setup.py` checks their ISO, downloads Title Update 6 and DXC, extracts the disc and builds both shader
 libraries into `sd/atmosphere/contents/01F2D6C0A9E40000/`, the installed game's folder.
 
 ```bash
-python3 -I tools/make_setup_zip.py --version 1.0.2
+python3 -I tools/make_setup_zip.py --version 1.0.3
 ```
 
 It builds the shader tools (`zone_containers`, `mw2_hlsl`, `mw2_pack`) as static programs for Linux with `g++` and
 for Windows with `x86_64-w64-mingw32-g++` (13 or later), and packs them with the script, the Campaign's pipeline lists
-and the bundled mods into `<data>/release/mw2nx-setup-1.0.2.zip`. The zone reader comes from a checkout of
+and the bundled mods into `<data>/release/mw2nx-setup-1.0.3.zip`. The zone reader comes from a checkout of
 mw2-recompiled (`MW2_RECOMPILED`, default `~/projects/mw2-recompiled`). The kit contains no game data.
