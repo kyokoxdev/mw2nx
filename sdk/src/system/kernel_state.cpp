@@ -91,6 +91,104 @@ uint64_t ConsoleId(std::filesystem::path root) {
   REXSYS_INFO("New console id {:010X} for this console's player XUIDs ({})", id, rex::path_to_utf8(path));
   return id;
 }
+
+// A TOML basic string's body: quotes, backslashes and control characters escaped (the XDBF strings are UTF-8).
+std::string TomlEscape(const std::string& s) {
+  std::string out;
+  out.reserve(s.size() + 8);
+  for (const char c : s) {
+    const auto ch = static_cast<unsigned char>(c);
+    switch (c) {
+      case '"': out += "\\\""; break;
+      case '\\': out += "\\\\"; break;
+      case '\b': out += "\\b"; break;
+      case '\t': out += "\\t"; break;
+      case '\n': out += "\\n"; break;
+      case '\f': out += "\\f"; break;
+      case '\r': out += "\\r"; break;
+      default:
+        if (ch < 0x20 || ch == 0x7F) {
+          out += fmt::format("\\u{:04X}", ch);
+        } else {
+          out += c;
+        }
+    }
+  }
+  return out;
+}
+
+// names.toml beside the unlock file (<TitleID>.toml): every achievement's id, gamerscore and its label, description and
+// locked text in each of the title's languages, from the XDBF in the XEX. Store front-ends (PortZone) read it for the
+// names, which they cannot get from the encrypted XEX themselves. Rewritten only when its contents change.
+void WriteAchievementNames(const util::XdbfGameData& db, uint32_t title_id, const std::filesystem::path& dir) {
+  static constexpr std::pair<XLanguage, const char*> kLanguages[] = {
+      {XLanguage::kEnglish, "english"}, {XLanguage::kGerman, "german"},   {XLanguage::kFrench, "french"},
+      {XLanguage::kSpanish, "spanish"}, {XLanguage::kItalian, "italian"},
+  };
+  const auto achievements = db.GetAchievements();
+  if (achievements.empty()) return;
+
+  // The languages the title has: a string table with any achievement label in it.
+  std::vector<std::pair<XLanguage, const char*>> languages;
+  for (const auto& language : kLanguages) {
+    for (const auto& entry : achievements) {
+      if (!db.GetStringTableEntry(language.first, entry.label_id).empty()) {
+        languages.push_back(language);
+        break;
+      }
+    }
+  }
+  if (languages.empty()) return;
+
+  std::string content = "# Achievement names from the title's XDBF - written by the ReXGlue runtime at each start\n";
+  content += fmt::format("title_id = \"{:08X}\"\n", title_id);
+  for (const auto& entry : achievements) {
+    content += fmt::format("\n[[achievements]]\nid = {}\ngamerscore = {}\n", uint32_t(entry.id),
+                           uint32_t(entry.gamerscore));
+    for (const auto& [language, name] : languages) {
+      content += fmt::format("label_{} = \"{}\"\n", name, TomlEscape(db.GetStringTableEntry(language, entry.label_id)));
+      content += fmt::format("description_{} = \"{}\"\n", name,
+                             TomlEscape(db.GetStringTableEntry(language, entry.description_id)));
+      content += fmt::format("locked_{} = \"{}\"\n", name,
+                             TomlEscape(db.GetStringTableEntry(language, entry.unachieved_id)));
+    }
+  }
+
+  const auto path = dir / "names.toml";
+  const std::string path_utf8 = rex::path_to_utf8(path);
+  if (FILE* f = std::fopen(path_utf8.c_str(), "rb")) {
+    std::string existing(content.size() + 1, '\0');
+    const size_t read = std::fread(existing.data(), 1, existing.size(), f);
+    std::fclose(f);
+    if (read == content.size() && existing.compare(0, read, content) == 0) return;
+  }
+
+  std::error_code ec;
+  std::filesystem::create_directories(dir, ec);
+  auto temporary = path;
+  temporary += ".tmp";
+  FILE* f = std::fopen(rex::path_to_utf8(temporary).c_str(), "wb");
+  if (!f) {
+    REXSYS_WARN("Achievement names: cannot write {}", rex::path_to_utf8(temporary));
+    return;
+  }
+  const bool written = std::fwrite(content.data(), 1, content.size(), f) == content.size();
+  std::fclose(f);
+  if (!written) {
+    REXSYS_WARN("Achievement names: write error on {}", rex::path_to_utf8(temporary));
+    std::filesystem::remove(temporary, ec);
+    return;
+  }
+  std::filesystem::remove(path, ec);
+  ec.clear();
+  std::filesystem::rename(temporary, path, ec);
+  if (ec) {
+    REXSYS_WARN("Achievement names: rename to {} failed: {}", path_utf8, ec.message());
+    return;
+  }
+  REXSYS_INFO("Achievement names: {} achievements in {} language(s) to {}", achievements.size(), languages.size(),
+              path_utf8);
+}
 }  // namespace
 
 KernelState* kernel_state() {
@@ -362,6 +460,9 @@ void KernelState::LoadAchievementsData() {
     achievement_manager_.SetUnlockSavePath(user_root / "achievements" /
                                            fmt::format("{:08X}.toml", title_id()));
     achievement_manager_.LoadUnlockState();
+    if (db.is_valid()) {
+      WriteAchievementNames(db, title_id(), user_root / "achievements");
+    }
   }
 }
 
