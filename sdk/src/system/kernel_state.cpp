@@ -49,6 +49,10 @@
 #include <rex/system/xthread.h>
 #include <rex/system/xtimer.h>
 
+#if REX_PLATFORM_SWITCH
+#include <switch.h>
+#endif
+
 REXCVAR_DEFINE_INT32(offline_user_count, 1, "Kernel", "Offline local profiles available to the game (1 through 4)")
     .range(1, 4).lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_STRING(offline_user_name_1, "Player 2", "Kernel", "Second offline profile's name (up to 15 printable ASCII characters)")
@@ -64,6 +68,21 @@ constexpr uint32_t kDeferredOverlappedDelayMillis = 100;
 KernelState* shared_kernel_state_ = nullptr;
 
 namespace {
+// What std::random_device gave on every Switch (newlib's is deterministic): every MW2NX console made this same id, so
+// every console's players had one XUID, and a System Link host took a joining console for its own player 0 and shut
+// its server down ("Server Disconnected" on both, 19 Dec). A stored copy of it is made again.
+constexpr uint64_t kSwitchSharedConsoleId = 0x5C22AE9EF6ull;
+
+// 40 random bits: the system's random source on the Switch, std::random_device elsewhere.
+uint64_t RandomConsoleId() {
+#if REX_PLATFORM_SWITCH
+  return (randomGet64() ^ armGetSystemTick()) & 0xFFFFFFFFFFull;
+#else
+  std::random_device random;
+  return ((uint64_t(random()) << 32) | random()) & 0xFFFFFFFFFFull;
+#endif
+}
+
 // This console's own id (40 bits) for its players' XUIDs (UserProfile::SetConsoleId): made once at random and kept in
 // console_id.txt in the user folder. 0 (the shared XUIDs) when it cannot be kept.
 uint64_t ConsoleId(std::filesystem::path root) {
@@ -79,10 +98,13 @@ uint64_t ConsoleId(std::filesystem::path root) {
     text[read] = 0;
     id = std::strtoull(text, nullptr, 16) & 0xFFFFFFFFFFull;
   }
+  if (id == kSwitchSharedConsoleId) {
+    REXSYS_WARN("Console id {:010X} is the one every Switch made; making this console its own", id);
+    id = 0;
+  }
   if (id) return id;
-  std::random_device random;
-  id = ((uint64_t(random()) << 32) | random()) & 0xFFFFFFFFFFull;
-  if (!id) id = 1;
+  id = RandomConsoleId();
+  if (!id || id == kSwitchSharedConsoleId) id = 1;
   std::filesystem::create_directories(root, ec);
   FILE* f = std::fopen(rex::path_to_utf8(path).c_str(), "wb");
   if (!f) return 0;
