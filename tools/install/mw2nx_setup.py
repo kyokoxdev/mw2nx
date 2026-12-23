@@ -1,5 +1,8 @@
 """mw2nx setup: makes everything the installed game needs on the SD card, from your own Modern Warfare 2 disc.
 
+Without options it opens a window (mw2nx_gui.py) with two tabs: Install, which does the steps below, and Settings, which
+edits the game's settings files. With any option, or where Python has no tkinter, it runs in the terminal.
+
 One run, on Windows or Linux, Python 3.11 or later and nothing else to install:
   1. checks your disc image (Xbox 360, version 1.0.557), then downloads Title Update 6;
   2. extracts the disc and the update;
@@ -11,8 +14,9 @@ One run, on Windows or Linux, Python 3.11 or later and nothing else to install:
 Nothing is downloaded until the disc checks out, and nothing it makes may be shared: it is derived from your disc.
 A second run keeps what is already done (extracted files of the right size, a downloaded update and compiler).
 
-usage: python mw2nx_setup.py [--iso DISC.iso] [--out FOLDER] [--jobs N] [--no-shaders]
-(on Windows, double-clicking it works too: it finds an .iso placed beside it, or asks for one)
+usage: python mw2nx_setup.py                 the window (on Windows, double-clicking it works too)
+       python mw2nx_setup.py --cli [--iso DISC.iso] [--out FOLDER] [--jobs N] [--no-shaders]
+(it finds an .iso placed beside it, or asks for one)
 """
 import argparse
 import concurrent.futures
@@ -56,9 +60,37 @@ DXC = {
               "96faadc7f5c282d2ffda49804beb4c3ee38127bc252b723234e3c5cdf7aa39a1", "bin/dxc"),
 }
 
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)  # Windows: no console flashes per shader when we have none
+
+# What a run goes through, in order; the window lists them.
+STEPS = {"disc": "Check the disc", "update": "Get Title Update 6", "extract": "Extract the disc",
+         "mw2mp_shaders": "Build the Multiplayer shaders", "mw2sp_shaders": "Build the Campaign shaders"}
+
+
+class Terminal:
+    """Where a run reports to. The window has its own with these methods, whose exceptions stop the run."""
+
+    def __init__(self):
+        self.line = 0  # length of the progress line being rewritten
+
+    def step(self, name):
+        pass
+
+    def say(self, text):
+        print(("\n" if self.line else "") + text, flush=True)
+        self.line = 0
+
+    def progress(self, text, done, total):
+        """done of total (0: not known)."""
+        print(f"\r  {text:<{self.line}}", end="", flush=True)
+        self.line = len(text)
+
+
+report = Terminal()
+
 
 def say(text=""):
-    print(text, flush=True)
+    report.say(text)
 
 
 def system():
@@ -81,11 +113,9 @@ def download(url, dst, sha256=None, tries=4):
                     f.write(chunk)
                     digest.update(chunk)
                     done += len(chunk)
-                    print(f"\r  {done >> 20} MB" + (f" of {total >> 20} MB" if total else ""), end="", flush=True)
-            print()
+                    report.progress(f"{done >> 20} MB" + (f" of {total >> 20} MB" if total else ""), done, total)
             break
         except OSError as e:  # URLError, timeouts, resets
-            print()
             if attempt == tries:
                 sys.exit(f"cannot download {url}: {e}\ncheck the internet connection and run this again")
             say(f"  the download stopped ({e}), trying again ({attempt + 1} of {tries})")
@@ -95,15 +125,14 @@ def download(url, dst, sha256=None, tries=4):
     os.replace(part, dst)
 
 
-def find_iso(given):
-    if given:
-        return given
+def find_iso():
+    """The first .iso beside this script, in iso/ or in the current folder, or None."""
     for folder in (HERE, os.path.join(HERE, "iso"), os.getcwd()):
         if os.path.isdir(folder):
             for name in sorted(os.listdir(folder)):
                 if name.lower().endswith(".iso"):
                     return os.path.join(folder, name)
-    return input("Path to your Modern Warfare 2 disc image (.iso): ").strip().strip('"')
+    return None
 
 
 def wrong_xex(x):
@@ -161,10 +190,10 @@ def extract(iso, dst):
         pct = done * 100 // total
         if pct != last[0]:
             last[0] = pct
-            print(f"\r  {pct:3d} %  {rel[:60]:<60}", end="", flush=True)
+            report.progress(f"{pct:3d} %  {rel[:60]}", done, total)
     with xiso.Xiso(iso) as x:
         n = x.extract(game, skip=lambda rel: rel.lower().startswith("$systemupdate/"), progress=progress)
-    say(f"\n  {n} files")
+    say(f"  {n} files")
 
 
 def dxc(cache, name):
@@ -212,7 +241,7 @@ def inflate(path, out):
 
 
 def run(*cmd):
-    r = subprocess.run(cmd, capture_output=True, text=True)
+    r = subprocess.run(cmd, capture_output=True, text=True, creationflags=NO_WINDOW)
     if r.returncode:
         sys.exit(f"{os.path.basename(cmd[0])} failed ({r.returncode}):\n{r.stdout[-2000:]}{r.stderr[-2000:]}")
     return r.stdout
@@ -221,7 +250,7 @@ def run(*cmd):
 def compile_one(dxc_exe, hlsl, spv):
     stage = ["-T", "vs_6_6", "-fvk-invert-y"] if os.path.basename(hlsl).startswith("v_") else ["-T", "ps_6_6"]
     r = subprocess.run([dxc_exe, "-spirv", *stage, "-E", "main", "-HV", "2021", "-fspv-target-env=vulkan1.2",
-                        "-fvk-use-dx-layout", "-Fo", spv, hlsl], capture_output=True)
+                        "-fvk-use-dx-layout", "-Fo", spv, hlsl], capture_output=True, creationflags=NO_WINDOW)
     return r.returncode == 0
 
 
@@ -241,8 +270,9 @@ def shaders(pack, dst, work, tools, dxc_exe, jobs):
     dirs = {k: os.path.join(work, k) for k in ("zones", "containers", "hlsl", "spirv")}
     os.makedirs(dirs["zones"])
     os.makedirs(dirs["spirv"])
-    for z in zones:
+    for i, z in enumerate(zones, 1):
         inflate(z, dirs["zones"])
+        report.progress(f"fastfiles: {i} of {len(zones)}", i, len(zones) * 5)  # the compiler is most of the work
     exe = ".exe" if os.name == "nt" else ""
     zone_files = sorted(os.path.join(dirs["zones"], f) for f in os.listdir(dirs["zones"]))
     say("  " + run(os.path.join(tools, "zone_containers" + exe), dirs["containers"], *zone_files).strip()
@@ -252,16 +282,19 @@ def shaders(pack, dst, work, tools, dxc_exe, jobs):
                    os.path.join(tools, "shader_common.h")).strip().splitlines()[-1])
     hlsl = sorted(os.path.join(r, f) for r, _, fs in os.walk(dirs["hlsl"]) for f in fs if f.endswith(".hlsl"))
     failed, done = [], 0
-    with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
+    pool = concurrent.futures.ThreadPoolExecutor(jobs)
+    try:
         futures = {pool.submit(compile_one, dxc_exe, h,
                                os.path.join(dirs["spirv"], os.path.basename(h)[:-5] + ".spv")): h for h in hlsl}
         for f in concurrent.futures.as_completed(futures):
             done += 1
             if not f.result():
                 failed.append(os.path.basename(futures[f])[:-5])
-            if done % 100 == 0 or done == len(hlsl):
-                print(f"\r  dxc: {done} of {len(hlsl)}", end="", flush=True)
-    say(f"\n  dxc: {len(hlsl) - len(failed)} compiled, {len(failed)} left out (the game draws without them)")
+            if done % 20 == 0 or done == len(hlsl):
+                report.progress(f"dxc: {done} of {len(hlsl)}", len(hlsl) + done * 4, len(hlsl) * 5)
+    finally:
+        pool.shutdown(cancel_futures=True)  # stopped half-way: only the shaders being compiled finish
+    say(f"  dxc: {len(hlsl) - len(failed)} compiled, {len(failed)} left out (the game draws without them)")
     spvpack, spvidx = os.path.join(dst, pack + ".spvpack"), os.path.join(dst, pack + ".spvidx")
     pack_exe = os.path.join(tools, "mw2_pack" + exe)
     run(pack_exe, dirs["containers"], dirs["spirv"], spvpack + ".part")
@@ -271,26 +304,22 @@ def shaders(pack, dst, work, tools, dxc_exe, jobs):
     say(f"  {spvpack} ({os.path.getsize(spvpack) >> 20} MB)")
 
 
-def main():
+def install(iso, out, jobs, with_shaders=True):
+    """The whole run (STEPS). Problems end it with SystemExit and a message for the player."""
     name = system()
-    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--iso", help="your disc image (default: the first .iso beside this script or in iso/)")
-    ap.add_argument("--out", default=os.path.join(HERE, "sd"),
-                    help="where the SD card's folders are made (default: sd/ beside this script)")
-    ap.add_argument("--jobs", type=int, default=os.cpu_count() or 2, help="shaders compiled at once")
-    ap.add_argument("--no-shaders", action="store_true", help="skip the shader libraries")
-    a = ap.parse_args()
-
-    iso = find_iso(a.iso)
+    report.step("disc")
     if not os.path.isfile(iso):
         sys.exit(f"no disc image at {iso}")
     say(f"Checking the disc: {iso}")
     check_disc(iso)
-    cache = os.path.join(a.out, "cache")
+
+    report.step("update")
+    cache = os.path.join(out, "cache")
     os.makedirs(cache, exist_ok=True)
     s, entries = title_update(iso, cache)
 
-    dst = os.path.join(a.out, "atmosphere", "contents", APP_ID)
+    report.step("extract")
+    dst = os.path.join(out, "atmosphere", "contents", APP_ID)
     extract(iso, dst)
     os.makedirs(os.path.join(dst, "update"), exist_ok=True)
     for n in TU_XEXP + TU_FF:
@@ -303,29 +332,62 @@ def main():
         shutil.copytree(os.path.join(HERE, to), os.path.join(dst, to), dirs_exist_ok=True)
     say("pipelines/ and mods/ copied")
 
-    if not a.no_shaders:
+    if with_shaders:
+        report.step("mw2mp_shaders")
         tools = os.path.join(HERE, "bin", name)
         if name == "linux":  # a zip unpacked without its file modes
             for f in ("zone_containers", "mw2_hlsl", "mw2_pack"):
                 os.chmod(os.path.join(tools, f), 0o755)
         dxc_exe = dxc(cache, name)
         for pack in ("mw2mp_shaders", "mw2sp_shaders"):
-            shaders(pack, dst, os.path.join(a.out, "work"), tools, dxc_exe, a.jobs)
+            report.step(pack)
+            shaders(pack, dst, os.path.join(out, "work"), tools, dxc_exe, jobs)
 
     say()
-    say(f"Done. Copy {os.path.join(a.out, 'atmosphere')} to the root of your SD card (merge with the folder")
+    say(f"Done. Copy {os.path.join(out, 'atmosphere')} to the root of your SD card (merge with the folder")
     say("already there), install the NSP and start Call of Duty: Modern Warfare 2 from the HOME menu.")
     say("These files come from your disc: never share them.")
 
 
+def main():
+    """Returns whether the window ran."""
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--cli", action="store_true", help="run in the terminal, without the window")
+    ap.add_argument("--iso", help="your disc image (default: the first .iso beside this script or in iso/)")
+    ap.add_argument("--out", default=os.path.join(HERE, "sd"),
+                    help="where the SD card's folders are made (default: sd/ beside this script)")
+    ap.add_argument("--jobs", type=int, default=os.cpu_count() or 2, help="shaders compiled at once")
+    ap.add_argument("--no-shaders", action="store_true", help="skip the shader libraries")
+    a = ap.parse_args()
+
+    if len(sys.argv) == 1:
+        try:
+            import mw2nx_gui
+            window = mw2nx_gui.open_window()
+        except (ImportError, OSError) as e:
+            say(f"No window here ({e}), carrying on in the terminal. The settings files can be edited by hand.")
+            if platform.system() == "Linux":
+                say("For the window, install your system's tkinter package (python3-tk on Debian and Ubuntu).")
+        else:
+            mw2nx_gui.run(window, sys.modules[__name__], a.out, a.jobs)
+            return True
+    system()
+    iso = a.iso or find_iso() or input("Path to your Modern Warfare 2 disc image (.iso): ").strip().strip('"')
+    install(iso, a.out, a.jobs, not a.no_shaders)
+    return False
+
+
 if __name__ == "__main__":
+    windowed = False
     try:
-        main()
+        windowed = main()
     except KeyboardInterrupt:
         sys.exit("\nstopped: run it again to carry on")
     finally:
-        if os.name == "nt" and sys.stdin.isatty():  # double-clicked on Windows: keep the window open
-            try:
+        if getattr(report, "line", 0):
+            print()  # the message that ends the run goes below the progress line
+        if os.name == "nt" and not windowed and sys.stdin and sys.stdin.isatty():
+            try:  # double-clicked on Windows: keep the terminal open
                 input("Press Enter to close")
             except EOFError:
                 pass

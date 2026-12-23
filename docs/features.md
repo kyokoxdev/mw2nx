@@ -1,6 +1,7 @@
 # Settings
 
-mw2nx has no in-game settings pages of its own. Its options are settings in a TOML file next to the NRO:
+mw2nx has no in-game settings pages of its own. The setup tool's **Settings** tab (`mw2nx_setup.py`) changes the ones
+players need, and keeps everything else in the files. By hand, the options are settings in a TOML file next to the NRO:
 `sdmc:/switch/mw2mp/mw2mp.toml` for Multiplayer and `sdmc:/switch/mw2sp/mw2sp.toml` for the Campaign. Installed from the NSP, both files live in the game's folder, `sdmc:/atmosphere/contents/01F2D6C0A9E40000/`; run as NROs
 they sit next to each NRO. Both files are optional; a missing file means every default below. Keys are written as `name = value`, strings in quotes. The same
 keys work as command-line options.
@@ -36,10 +37,24 @@ mw2mp_show_fps = true
 | Key | Default | What it does |
 |---|---|---|
 | `mw2mp_cpu_cores` | `4` | Cores to use. The installed game has four; an NRO has the fourth only when started from a forwarder with four cores enabled, otherwise three |
-| `mw2mp_switch_gpu_mhz` | `0` | GPU clock when the console is handheld; `0` is the built-in profile (460 MHz) |
+| `mw2mp_switch_gpu_mhz` | `0` | GPU clock when the console is handheld; `0` asks for nothing: the system's clock, or sys-clk's. `384` and `460` are the official profiles |
 | `mw2mp_switch_ram_1600` | `false` | Raises the memory clock |
 | `mw2mp_video_capture` | `true` | Installed game: hold the Capture button to save the last 30 seconds as a video. Recording takes 96 MB of the game's memory from the start; `false` gives it back to the game (try it if a level runs out of memory). Needs a restart |
 | `mw2mp_job_wait_max_ms` | `4` | Campaign: how long a job worker with nothing to do sleeps between checks (1 to 16 ms; `1` is the game's own 1 ms poll). Longer saves CPU time and heat |
+
+## Controls
+
+| Key | Default | What it does |
+|---|---|---|
+| `input_xbox_layout` | `false` | `false`: the face buttons go by letter, A is the Xbox's A. `true`: by position, the bottom button (B) is the Xbox's A |
+| `input_vibration` | `false` | Vibration |
+| `input_gyro` | `false` | Gyro aiming, added to the right stick |
+| `input_gyro_mode` | `"always"` | `always`, or `aiming` for only while ZL is held |
+| `input_gyro_sensitivity_x`, `input_gyro_sensitivity_y` | `"1.00"` | Left-right and up-down speed, `"0.25"` to `"4.00"` |
+| `input_gyro_invert_x`, `input_gyro_invert_y` | `false` | Swap the directions |
+| `input_gyro_deadzone` | `"0.20"` | Where on the stick small turns start, `"0.00"` to `"0.30"` |
+
+Stick and button layouts beyond this are in the game's own Options menu.
 
 ## Multiplayer
 

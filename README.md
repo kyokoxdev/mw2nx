@@ -67,7 +67,7 @@ program, as the Xbox 360's executables did.
 - **Script mods**: plain `.gsc` mods made for CoD Xe load in Multiplayer; IW4 Bot Warfare ships with the port and is on by
   default. See [docs/script-mods.md](docs/script-mods.md).
 
-Settings and their file: [docs/features.md](docs/features.md).
+Settings: the setup tool's Settings tab, or by hand in their file, [docs/features.md](docs/features.md).
 
 ## Installing
 
@@ -82,14 +82,19 @@ Settings and their file: [docs/features.md](docs/features.md).
 Steps:
 
 1. **Install the NSP** (`mw2nx-1.0.3-01F2D6C0A9E40000.nsp` from the release) on the console.
-2. **Run the setup script.** Unpack `mw2nx-setup-1.0.3.zip` from the release, put your ISO in its folder and run
-   `python mw2nx_setup.py` (on Windows, double-clicking it works too). It checks the disc, downloads Title Update 6 and
-   Microsoft's shader compiler, extracts your files and builds both shader libraries into `sd/atmosphere/`. It needs
+2. **Run the setup tool.** Unpack `mw2nx-setup-1.0.3.zip` from the release and run `python mw2nx_setup.py` (on Windows,
+   double-clicking it works too). In its **Install** tab, pick your ISO and press Start. It checks the disc, downloads
+   Title Update 6 and Microsoft's shader compiler, extracts your files and builds both shader libraries into
+   `sd/atmosphere/`. Its **Settings** tab changes graphics, controls and the rest of the game's settings. It needs
    about 10 GB of free space and 10-40 minutes, depending on the PC; the shader libraries are derived from your disc and never shared.
 3. **Copy to the console.** Copy the `atmosphere` folder from `sd/` to the root of the SD card (merge it with the one
    already there).
 4. Start **Call of Duty: Modern Warfare 2** from the HOME menu. While files are missing, the game lists what to copy
    where; it checks again every few seconds and starts once everything is there.
+
+On Linux the window needs Python's tkinter (`python3-tk` on Debian and Ubuntu); without it, or with `--cli`, the setup
+runs in the terminal. To change settings later, open the tool again, choose **Change folder** in the Settings tab and
+pick your SD card.
 
 The game's folder on the SD card:
 
@@ -101,7 +106,7 @@ sdmc:/atmosphere/contents/01F2D6C0A9E40000/
 ├── mw2sp_shaders.spvpack      Campaign shaders, and its index (.spvidx)
 ├── pipelines/                 per-level pipeline lists
 ├── mods/bot_warfare/          the bundled script mod
-├── mw2mp.toml, mw2sp.toml     settings (optional, you write them)
+├── mw2mp.toml, mw2sp.toml     settings (optional, made by the setup tool or by hand)
 ├── cache/                     pipeline caches, made by the game
 └── logs/                      one numbered log per run
 ```

@@ -156,7 +156,9 @@ are the console's save data of the application (32 MB with a 16 MB journal). `ap
 
 The release's second file, `mw2nx-setup-1.0.3.zip`, is what players run on their PC (Windows or Linux, Python 3.11
 or later): `mw2nx_setup.py` checks their ISO, downloads Title Update 6 and DXC, extracts the disc and builds both shader
-libraries into `sd/atmosphere/contents/01F2D6C0A9E40000/`, the installed game's folder.
+libraries into `sd/atmosphere/contents/01F2D6C0A9E40000/`, the installed game's folder. It opens a window
+(`mw2nx_gui.py`), or runs in the terminal with `--cli`. The window's Settings tab offers what `mw2nx_config.py` lists;
+after changing a setting's name, default or limits in the sources, run `python3 tools/install/test_mw2nx_config.py`.
 
 ```bash
 python3 -I tools/make_setup_zip.py --version 1.0.3

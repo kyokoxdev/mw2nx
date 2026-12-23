@@ -1,6 +1,8 @@
 """Makes the setup kit players run on their PC: <data>/release/mw2nx-setup-<version>.zip (and its folder).
 
-  mw2nx_setup.py, xiso.py, stfs_extract.py   the setup script (tools/install/mw2nx_setup.py) and what it imports
+  mw2nx_setup.py                             the setup script (tools/install/mw2nx_setup.py)
+  mw2nx_gui.py, mw2nx_config.py              its window and the game's settings
+  xiso.py, stfs_extract.py                   what else it imports
   bin/linux/, bin/windows/                   the shader tools, static x86-64 builds: zone_containers, mw2_hlsl,
                                              mw2_pack (as tools/mw2shaders/build_zone_containers.sh and
                                              tools/xenosrecomp/build_tools.sh build them), and shader_common.h
@@ -82,7 +84,8 @@ def main():
     build("g++", kit / "bin" / "linux", "", zone, defs)
     build("x86_64-w64-mingw32-g++", kit / "bin" / "windows", ".exe", zone, defs)
     defs.unlink()
-    for src in (ROOT / "tools" / "install" / "mw2nx_setup.py", ROOT / "tools" / "install" / "xiso.py",
+    install = ROOT / "tools" / "install"
+    for src in (install / "mw2nx_setup.py", install / "mw2nx_gui.py", install / "mw2nx_config.py", install / "xiso.py",
                 ROOT / "tools" / "inspect" / "stfs_extract.py", ROOT / "LICENSE", ROOT / "THIRD_PARTY_NOTICES.md"):
         shutil.copy2(src, kit)
     shutil.copytree(ROOT / "mw2sp" / "pipelines", kit / "pipelines")
