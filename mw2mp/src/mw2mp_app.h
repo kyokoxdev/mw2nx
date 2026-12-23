@@ -112,6 +112,8 @@ class Mw2mpApp : public rex::ReXApp {
     // First: the recording buffer is one 96 MB block, taken before the runtime sets up and splits the heap.
     SetUpVideoCapture();
     mw2mp::settings::RequestBootClocks();
+    // Without it mw2mp_antialiasing never left "off", the campaign's fxaa default included.
+    mw2mp::settings::WatchSettingsInLive();
     mw2mp::ConfigureCores();
 #if REX_PLATFORM_SWITCH
     RexSwitchPerfSetReport(REXCVAR_GET(mw2mp_profile_report));

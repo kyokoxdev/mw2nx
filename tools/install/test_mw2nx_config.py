@@ -13,7 +13,8 @@ import mw2nx_config as config
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 # Defaults the definitions take from a macro or constant that the sources set per program or platform.
-NAMED = {"MW2MP_SCENE_SCALE_DEFAULT": {"mw2sp": 75, "mw2mp": 70}, "MW2MP_FRAME_PACING_DEFAULT": "off",
+NAMED = {"MW2MP_SCENE_SCALE_DEFAULT": {"mw2sp": 75, "mw2mp": 70},
+         "MW2MP_ANTIALIASING_DEFAULT": {"mw2sp": "fxaa", "mw2mp": "off"}, "MW2MP_FRAME_PACING_DEFAULT": "off",
          "REX_PRESENT_EFFECT_DEFAULT": "fsr",
          "rex::ui::Presenter::GuestOutputPaintConfig::kFsrSharpnessReductionDefault": 0.2}
 

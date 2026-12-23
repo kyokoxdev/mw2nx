@@ -2,9 +2,9 @@
 reading and changing the files. No window here; mw2nx_gui.py draws it.
 
 SETTINGS mirrors the REXCVAR_DEFINEs of the port: test_mw2nx_config.py checks every key, default and limit against the
-sources. Only settings the game applies belong here: mw2mp_antialiasing, mw2mp_sky_glow, mw2mp_visual_treatment,
-mw2mp_fps_limit and mw2mp_internal_resolution are defined but nothing applies them (WatchSettingsInLive and
-ApplySettingsGraphics have no caller).
+sources. Only settings that do something in MW2 belong here. Left out: mw2mp_sky_glow and mw2mp_visual_treatment (they
+act on two shaders of another game, matched by hash), mw2mp_fps_limit and mw2mp_internal_resolution
+(ApplySettingsGraphics has no caller).
 """
 import dataclasses
 import json
@@ -99,6 +99,9 @@ SETTINGS = (
             "Shows the frame rate at the top left.", False),
 
     # Image
+    Setting("mw2mp_antialiasing", "Image", "Sharpness", "Anti-aliasing",
+            "FXAA smooths jagged edges, for some GPU time and a slightly softer picture.",
+            {"mw2sp": "fxaa", "mw2mp": "off"}, (("off", "Off"), ("fxaa", "FXAA")), strict=True),
     Setting("present_effect", "Image", "Sharpness", "Upscaling",
             "How the finished picture reaches the screen. FSR also upscales to 1080p when docked.", "fsr",
             (("fsr", "FSR 1"), ("cas", "CAS (lighter)"), ("bilinear", "None")), strict=True),

@@ -18,6 +18,7 @@ BG, PANEL, FIELD, LINE = "#14171a", "#1c2024", "#282d32", "#363c42"
 TEXT, MUTED, FAINT = "#e9ecea", "#a3aba9", "#6d7674"
 ACCENT, ACCENT_HOVER, ON_ACCENT = "#a4c639", "#b8d855", "#14171a"
 ERROR = "#ff7b6b"
+TITLE = "mw2nx Setup Tool"
 NEEDS_GB = 10
 
 
@@ -71,7 +72,7 @@ class App:
     def __init__(self, root, setup, out, jobs):
         self.root = root
         self.scale = max(1.0, root.winfo_fpixels("1i") / 96)
-        root.title("mw2nx setup")
+        root.title(TITLE)
         root.configure(bg=BG)
         root.minsize(self.px(780), self.px(520))
         width = min(self.px(980), root.winfo_screenwidth() - self.px(40))
@@ -81,7 +82,7 @@ class App:
 
         header = ttk.Frame(root, style="Bg.TFrame", padding=self.pad(24, 16, 24, 0))
         header.pack(fill="x")
-        ttk.Label(header, text="Modern Warfare 2 NX", style="Title.TLabel").pack(side="left")
+        ttk.Label(header, text=TITLE, style="Title.TLabel").pack(side="left")
         bar = ttk.Frame(header, style="Bg.TFrame")
         bar.pack(side="right")
         ttk.Frame(root, style="Line.TFrame", height=1).pack(fill="x", pady=(self.px(12), 0))
@@ -201,7 +202,7 @@ class App:
 
     def close(self):
         if self.install.running and not messagebox.askyesno(
-                "mw2nx setup", "The installation is still running. Stop it and close?\n\n"
+                TITLE, "The installation is still running. Stop it and close?\n\n"
                 "Running it again carries on from the files already made.", parent=self.root):
             return
         if not self.settings.leave("closing"):
@@ -524,7 +525,7 @@ class SettingsTab:
         """Asks about unsaved changes; False: stay."""
         if not self.dirty():
             return True
-        answer = messagebox.askyesnocancel("mw2nx setup", f"Save the changed settings before {doing}?",
+        answer = messagebox.askyesnocancel(TITLE, f"Save the changed settings before {doing}?",
                                            parent=self.app.root)
         return False if answer is None else self.save() if answer else True
 
@@ -547,7 +548,7 @@ class SettingsTab:
             for c in self.configs.values():
                 c.save()
         except config.ConfigError as e:
-            messagebox.showerror("mw2nx setup", str(e), parent=self.app.root)
+            messagebox.showerror(TITLE, str(e), parent=self.app.root)
             return False
         finally:
             self.refresh()
