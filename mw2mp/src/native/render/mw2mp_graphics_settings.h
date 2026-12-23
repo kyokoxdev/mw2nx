@@ -5,8 +5,7 @@
 // The SDK's menu lists every option the Xenos emulation reads. With the native renderer most of them do nothing:
 // resolution_scale, draw_resolution_scale_x/y, vsync, anisotropic_override and swap_post_effect are only read by the
 // emulated path, so HideSettingsNoEffect removes them from the menu. What remains are settings this renderer
-// implements itself (antialiasing on the output, the sky glow, the game's color filter and an optional
-// post-processing chain, all applied live) and the Switch clock and overlay settings read at start-up.
+// implements itself (antialiasing on the output and an optional post-processing chain, both applied live) and the Switch clock and overlay settings read at start-up.
 //
 // The internal resolution and FPS limit settings are for a game that draws at the size of the video mode and is
 // paced by the vblank rate; they are offered as lists because free text and decimals are awkward to edit with a
@@ -48,14 +47,8 @@ uint64_t VersionPostprocess();
 // mw2mp_antialiasing = fxaa (lock-free: it can be checked every frame).
 bool AntialiasingFxaa();
 
-// mw2mp_sky_glow: 0 original, 1 natural, 2 soft (lock-free: it can be checked on every draw).
-int GlowSky();
-
-// mw2mp_visual_treatment: 0 original, 1 soft, 2 off (lock-free: it can be checked on every draw).
-int TreatmentVisual();
-
-// Registers the change notifications for the live Graphics settings (post-processing, antialiasing, sky glow
-// and the color filter), once at startup.
+// Registers the change notifications for the live Graphics settings (post-processing and
+// antialiasing), once at startup.
 void WatchSettingsInLive();
 
 // Passes mw2mp_internal_resolution and mw2mp_fps_limit to the video mode (video_mode_width/height,

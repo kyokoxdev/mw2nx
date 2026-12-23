@@ -151,27 +151,6 @@ REXCVAR_DEFINE_STRING(mw2mp_antialiasing, MW2MP_ANTIALIASING_DEFAULT, "Graphics"
                       "which is not available here); costs some GPU")
     .allowed({"off", "fxaa"});
 
-// Sky glow, applied live, to the bright pass the renderer recognizes by hash (kHashBrightPass in
-// mw2mp_native_draws.cpp; an upstream hash: it changes nothing unless the game has that shader). That pass subtracts its
-// threshold per channel, so with an intense blue sky only the blue channel passes and leaves blue edges. "natural"
-// keeps the same glow energy with the hue of the source color; "soft" applies the threshold to luminance, with much
-// less halo. natural is the default: compared on the console, the original still showed a noticeable blue halo.
-REXCVAR_DEFINE_STRING(mw2mp_sky_glow, "natural", "Graphics",
-                      "Sky glow, for a bright pass the renderer recognizes by hash (it does "
-                      "nothing unless the game has that shader). natural (default): the glow without the saturated blue that leaves edges "
-                      "against the sky; colored lights unchanged. original: like the Xbox 360, with those blue edges. "
-                      "soft: almost no sky halo; single-color lights glow less. No cost")
-    .allowed({"original", "natural", "soft"});
-
-// A color filter, applied live: the "visual treatment" (the color curves, the desaturation and the vignette) of a
-// final composite the renderer recognizes by hash (kHashComposite in mw2mp_native_draws.cpp; an upstream hash: it
-// changes nothing unless the game has that shader).
-REXCVAR_DEFINE_STRING(mw2mp_visual_treatment, "original", "Graphics",
-                      "Color filter of a final composite the renderer recognizes by hash (color curves, desaturation "
-                      "and vignette); it does nothing unless the game has that shader. original (default): like the "
-                      "Xbox 360. soft: at half strength. off: no filter; the glow and the fades stay the same. No cost")
-    .allowed({"original", "soft", "off"});
-
 // Optional post-processing, applied live (the change is visible with the menu still open). The values are option
 // lists, which are easy to change with a gamepad. The presets' values come from a public-domain post-processing
 // filter set.
@@ -210,24 +189,12 @@ namespace {
 
 std::atomic<uint64_t> g_version_postprocess{1};
 std::atomic<bool> g_fxaa{false};
-std::atomic<int> g_glow_sky{0};  // 0 original, 1 natural, 2 soft
-std::atomic<int> g_treatment_visual{0};  // 0 original, 1 soft, 2 off
 
 constexpr const char* kCvarsPostprocess[] = {
     "mw2mp_postprocess",           "mw2mp_postprocess_brightness",      "mw2mp_postprocess_contrast",
     "mw2mp_postprocess_saturation", "mw2mp_postprocess_vibrance",  "mw2mp_postprocess_temperature",
     "mw2mp_postprocess_gamma",     "mw2mp_postprocess_vignette",      "mw2mp_postprocess_scanlines",
 };
-
-// mw2mp_sky_glow: 0 original, 1 natural, 2 soft.
-int ModeGlow(std::string_view value) {
-  return value == "natural" ? 1 : value == "soft" ? 2 : 0;
-}
-
-// mw2mp_visual_treatment: 0 original, 1 soft, 2 off.
-int ModeTreatment(std::string_view value) {
-  return value == "soft" ? 1 : value == "off" ? 2 : 0;
-}
 
 float Number(const char* label, float per_default) {
   const std::string text = rex::cvar::GetFlagByName(label);
@@ -406,14 +373,6 @@ bool AntialiasingFxaa() {
   return g_fxaa.load(std::memory_order_relaxed);
 }
 
-int GlowSky() {
-  return g_glow_sky.load(std::memory_order_relaxed);
-}
-
-int TreatmentVisual() {
-  return g_treatment_visual.load(std::memory_order_relaxed);
-}
-
 void WatchSettingsInLive() {
   // The notification arrives with the registry lock held (SetFlagFromSource): only atomics are touched.
   for (const char* label : kCvarsPostprocess) {
@@ -424,16 +383,6 @@ void WatchSettingsInLive() {
   g_fxaa.store(rex::cvar::GetFlagByName("mw2mp_antialiasing") == "fxaa", std::memory_order_relaxed);
   rex::cvar::RegisterChangeCallback("mw2mp_antialiasing", [](std::string_view, std::string_view value) {
     g_fxaa.store(value == "fxaa", std::memory_order_relaxed);
-  });
-  g_glow_sky.store(ModeGlow(rex::cvar::GetFlagByName("mw2mp_sky_glow")),
-                          std::memory_order_relaxed);
-  rex::cvar::RegisterChangeCallback("mw2mp_sky_glow", [](std::string_view, std::string_view value) {
-    g_glow_sky.store(ModeGlow(value), std::memory_order_relaxed);
-  });
-  g_treatment_visual.store(ModeTreatment(rex::cvar::GetFlagByName("mw2mp_visual_treatment")),
-                             std::memory_order_relaxed);
-  rex::cvar::RegisterChangeCallback("mw2mp_visual_treatment", [](std::string_view, std::string_view value) {
-    g_treatment_visual.store(ModeTreatment(value), std::memory_order_relaxed);
   });
 }
 

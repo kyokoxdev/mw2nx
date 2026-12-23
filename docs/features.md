@@ -28,7 +28,6 @@ mw2mp_show_fps = true
 | `mw2mp_fps_limit` | `"60"` | Frame rate cap |
 | `mw2mp_frame_pacing` | `"off"` | `auto` locks to 30 where most frames miss 60 but fit 30 and unlocks where 60 fits again. Off by default: a 30 lock felt sluggish and never held in testing |
 | `mw2mp_adaptive_shadows` | `true` | Lowers shadow cost when frames run long |
-| `mw2mp_sky_glow`, `mw2mp_visual_treatment` | `"natural"`, `"original"` | No effect in MW2 yet: they change two shaders the renderer knows by hash, and those hashes come from another game |
 | `mw2mp_postprocess` and `mw2mp_postprocess_*` | `"off"` | Brightness, contrast, saturation, vibrance, temperature, gamma, vignette and scanlines |
 | `mw2mp_show_fps` | `false` | FPS counter |
 

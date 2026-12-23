@@ -834,7 +834,7 @@ REXCVAR_DEFINE_BOOL(mw2mp_native_test_depth_clamp, false, "MW2",
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_INT32(mw2mp_native_smooth_glow_alternate_s, 0, "MW2",
                      "Native renderer (test): with N > 0 cycles the sky glow through original, natural and "
-                     "soft (mw2mp_sky_glow) every N seconds and logs each switch, to compare captures of the same "
+                     "soft (sky glow) every N seconds and logs each switch, to compare captures of the same "
                      "place");
 REXCVAR_DEFINE_BOOL(mw2mp_native_test_occlusion_always, false, "MW2",
                     "Native renderer (tests only): colorless draws of an occlusion query on a target "
@@ -1821,7 +1821,7 @@ constexpr uint32_t kWordInvSize = 90;
 // float4.
 constexpr uint32_t kSpecConstantsUbo = uint32_t(1) << 8;
 // Internal bit of the pipeline key that no shader reads: the bright pass (the container kHashBrightPass
-// names) uses the mw2mp_sky_glow variant: natural
+// names) uses the sky glow variant: natural
 // (mw2mp_native_glow_energy_spirv.h) or soft (mw2mp_native_smooth_glow_spirv.h), when those are built.
 // The shaders take 1/texture size from the shared constants (SPEC_CONSTANT_INV_TEX_SIZE in XenosRecomp)
 // and do not query the texture size on every sample.
@@ -1851,7 +1851,7 @@ constexpr uint32_t kSpecShadowMin = uint32_t(1) << 23;
 // contrast curve (x1.8 - 0.35) crushes everything but the sky to black.
 constexpr uint32_t kSpecGammaOutput = uint32_t(1) << 21;
 constexpr uint64_t kHashComposite = 0x19C0C358044A29BFull;  // a final composite; no BO2 shader has this hash
-// mw2mp_visual_treatment. The final composite (kHashComposite) tints each channel with a polynomial
+// The color treatment. The final composite (kHashComposite) tints each channel with a polynomial
 // curve (Coeffs0..3 = c6..c9, evaluated at MISCMAP1.w), mixes in a desaturated part with its x component and adds a
 // vignette (VisualEffectVignette.x = c1). With a neutral curve (Coeffs0 = (0, 1, 1, 1) and Coeffs1..3 = 0) and the
 // vignette at 0 the picture has no filter; the glow (g_fBloomScale, c4) and the brightness of the fades
@@ -1898,7 +1898,7 @@ REXCVAR_DEFINE_BOOL(mw2mp_native_useful_area_pass, true, "MW2",
                     "Native renderer: open each pass on the rectangle the game really uses instead of on the "
                     "whole image. The targets' height is deduced from the pitch, so the scene opens 880x880 to draw "
                     "880x720. The image is identical: Vulkan only loads and stores the renderArea");
-// A bright pass (mw2mp_sky_glow); no BO2 shader has this hash.
+// A bright pass (GlowSky); no BO2 shader has this hash.
 constexpr uint64_t kHashBrightPass = 0xE849A9F6D3323B87ull;
 /*
  * The pixel shader of the sky dome (mw2mp_native_postponed_sky).
@@ -4249,7 +4249,7 @@ class VulkanDrawsImpl final : public VulkanDraws {
     const VkDeviceSize offset_indices = UploadIndices(with_indices, indices_16, bytes_indices, vmin, vmax);
     CutSubstage(38, t_uploads);
     const uint32_t bytes_ps = UploadConstants(p, ps, r);
-    CopyCompositeTreated(ps, r, bytes_ps);  // mw2mp_visual_treatment (see the function)
+    CopyCompositeTreated(ps, r, bytes_ps);  // does nothing in MW2 (see the function)
     CutSubstage(39, t_uploads);
 
     Stage(4, mark);
@@ -10548,7 +10548,7 @@ class VulkanDrawsImpl final : public VulkanDraws {
     }
   }
 
-  // mw2mp_visual_treatment. If the draw is the final composite and the filter is not the original one, uploads its
+  // The color treatment. If the draw is the final composite and the filter is not the original one, uploads its
   // own copy of the constants with the color curve changed, and leaves the cache empty so the next draw uploads the
   // game's. If there is no room in the upload buffer (Draw does not count this copy), the frame keeps the original
   // filter.
@@ -10559,7 +10559,7 @@ class VulkanDrawsImpl final : public VulkanDraws {
     if (!ps || !ps->shader || ps->shader->hash != kHashComposite) {
       return;
     }
-    const int mode = mw2mp::settings::TreatmentVisual();
+    constexpr int mode = 0;  // no setting: no MW2 shader has kHashComposite
     // One line per mode change, on the first draw of the composite: the values the game sets.
     static std::atomic<int> mode_annotated{-1};
     if (mode_annotated.exchange(mode, std::memory_order_relaxed) != mode) {
@@ -16108,7 +16108,7 @@ class VulkanDrawsImpl final : public VulkanDraws {
     return framebuffer;
   }
 
-  // The bright pass variants of mw2mp_sky_glow (1 natural, 2 soft), compiled with the same DXC
+  // The bright pass variants of sky glow (1 natural, 2 soft), compiled with the same DXC
   // options as the library.
   VkShaderModule ModuleVariant(size_t index, const uint32_t* spirv, size_t bytes) {
     if (!modules_variants_created_[index]) {
@@ -16124,10 +16124,10 @@ class VulkanDrawsImpl final : public VulkanDraws {
     return modules_variants_[index];
   }
 
-  // mw2mp_sky_glow (F4 menu, Graphics: 0 original, 1 natural, 2 soft), or its test rotation; logs
+  // Sky glow, no setting (0 original, 1 natural, 2 soft), or its test rotation; logs
   // every change.
   int GlowSky() {
-    int mode = mw2mp::settings::GlowSky();
+    int mode = 0;  // no setting: no MW2 shader has kHashBrightPass
     const int32_t alternate = REXCVAR_GET(mw2mp_native_smooth_glow_alternate_s);
     if (alternate > 0) {
       const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(

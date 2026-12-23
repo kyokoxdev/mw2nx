@@ -2,9 +2,8 @@
 reading and changing the files. No window here; mw2nx_gui.py draws it.
 
 SETTINGS mirrors the REXCVAR_DEFINEs of the port: test_mw2nx_config.py checks every key, default and limit against the
-sources. Only settings that do something in MW2 belong here. Left out: mw2mp_sky_glow and mw2mp_visual_treatment (they
-act on two shaders of another game, matched by hash), mw2mp_fps_limit and mw2mp_internal_resolution
-(ApplySettingsGraphics has no caller).
+sources. Only settings that do something in MW2 belong here: mw2mp_fps_limit and
+mw2mp_internal_resolution do not (ApplySettingsGraphics has no caller).
 """
 import dataclasses
 import json
