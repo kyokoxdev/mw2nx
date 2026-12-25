@@ -154,13 +154,71 @@ fn here() -> PathBuf {
     std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_else(|| ".".into())
 }
 
+/// HTTPS that trusts Mozilla's certificates and the system's: antivirus programs and company networks that read HTTPS
+/// add their own there. Not the system's alone: a new Windows only fetches many of its certificates when first used.
+fn tls() -> std::sync::Arc<rustls::ClientConfig> {
+    let mut roots = rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
+    roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
+    rustls::ClientConfig::builder().with_root_certificates(roots).with_no_client_auth().into()
+}
+
+/// The proxy to download through: the usual environment variables, then Windows' own setting.
+fn proxy() -> Option<ureq::Proxy> {
+    let found = ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"]
+        .iter()
+        .find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty()));
+    #[cfg(windows)]
+    let found = found.or_else(|| {
+        let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings";
+        let out = command("reg").args(["query", key]).output().ok()?;
+        windows_proxy(&String::from_utf8_lossy(&out.stdout))
+    });
+    ureq::Proxy::new(found?).ok()
+}
+
+/// The proxy for HTTPS in what `reg query` prints of Windows' Internet Settings: one for everything ("host:port") or
+/// one per protocol ("http=host:port;https=host:port").
+#[cfg(any(windows, test))]
+fn windows_proxy(settings: &str) -> Option<String> {
+    let value = |name: &str| {
+        settings.lines().find_map(|l| {
+            let mut words = l.split_whitespace();
+            (words.next() == Some(name)).then(|| words.nth(1))?
+        })
+    };
+    if value("ProxyEnable")? == "0x0" {
+        return None;
+    }
+    let server = value("ProxyServer")?;
+    let server = if server.contains('=') { server.split(';').find_map(|p| p.strip_prefix("https="))? } else { server };
+    Some(server.to_string())
+}
+
+#[test]
+fn windows_proxy_setting() {
+    let reg = |on: &str, server: &str| {
+        format!("\r\nHKEY_CURRENT_USER\\...\r\n    ProxyEnable    REG_DWORD    {on}\r\n    ProxyServer    REG_SZ    {server}\r\n")
+    };
+    let is = |text: String, want: Option<&str>| assert_eq!(windows_proxy(&text).as_deref(), want, "{text}");
+    is(reg("0x1", "10.0.0.1:8080"), Some("10.0.0.1:8080"));
+    is(reg("0x0", "10.0.0.1:8080"), None);
+    is(reg("0x1", "http=a:1;https=b:2;socks=c:3"), Some("b:2"));
+    is(reg("0x1", "socks=c:3"), None);
+    is("    ProxyEnable    REG_DWORD    0x1\r\n".into(), None);
+    is(String::new(), None);
+}
+
 /// url to dst through dst.part, with a progress line; checks sha256 when given. A slow or broken connection is tried
 /// again from the start.
 fn download(url: &str, dst: &Path, sha256: Option<&str>) {
-    let agent = ureq::AgentBuilder::new()
+    let mut agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(30))
         .timeout_read(Duration::from_secs(60))
-        .build();
+        .tls_config(tls());
+    if let Some(proxy) = proxy() {
+        agent = agent.proxy(proxy);
+    }
+    let agent = agent.build();
     let part = dst.with_extension("part");
     let tries = 4;
     for attempt in 1..=tries {
@@ -338,9 +396,18 @@ fn make_executable(_path: &Path) {
     }
 }
 
+/// A command that opens no console window of its own: on Windows this program has none for it to share.
+fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    #[allow(unused_mut)]
+    let mut c = Command::new(program);
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut c, 0x08000000); // CREATE_NO_WINDOW
+    c
+}
+
 fn run<S: AsRef<std::ffi::OsStr>>(cmd: &[S]) -> String {
     let name = Path::new(&cmd[0]).file_name().unwrap_or_default().to_string_lossy().into_owned();
-    let out = Command::new(&cmd[0])
+    let out = command(&cmd[0])
         .args(&cmd[1..])
         .output()
         .unwrap_or_else(|e| die!("cannot start {}: {e}", Path::new(&cmd[0]).display()));
@@ -516,7 +583,7 @@ fn compile(packs: &[(PathBuf, Vec<PathBuf>)], cache: &Path, dxc_exe: &Path, jobs
         if !spv.is_file() {
             let part = cache.join(format!("{key}.{i}.{stem}.part"));
             let stage: &[&str] = if vertex { &["-T", "vs_6_6", "-fvk-invert-y"] } else { &["-T", "ps_6_6"] };
-            let ok = Command::new(dxc_exe)
+            let ok = command(dxc_exe)
                 .arg("-spirv")
                 .args(stage)
                 .args(["-E", "main", "-HV", "2021", "-fspv-target-env=vulkan1.2", "-fvk-use-dx-layout", "-Fo"])

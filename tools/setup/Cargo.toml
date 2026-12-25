@@ -9,6 +9,10 @@ ring = "0.17"
 # The Settings tab: edits the game's settings files, keeping their comments and layout.
 toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
 ureq = { version = "2", default-features = false, features = ["tls"] }
+# Downloads trust the system's certificates too (tls() in main.rs); rustls and webpki-roots are the ones ureq uses.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-native-certs = "0.8"
+webpki-roots = "0.26"
 # The window: egui on OpenGL (glow), without wgpu, accesskit or system fonts, to stay small.
 eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
 

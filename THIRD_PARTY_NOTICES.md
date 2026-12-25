@@ -69,7 +69,7 @@ The shader library is built on the user's machine from their own game data. The 
 above, the packer (`tools/xenosrecomp/mw2_pack.cpp`) and `zone_containers`, which is built from
 [mw2-recompiled](https://github.com/PaulCombal/mw2-recompiled)'s fastfile reader (`launcher/zone`, commit `b3aa7d8`,
 GPL-3.0), with fmt and xxHash from `sdk/thirdparty`. The setup program (`tools/setup`) is built from Rust crates
-whose versions `tools/setup/Cargo.lock` pins: ureq, rustls, rustls-webpki, ring, webpki-roots, flate2, zlib-rs, the
+whose versions `tools/setup/Cargo.lock` pins: ureq, rustls, rustls-webpki, rustls-native-certs, ring, webpki-roots, flate2, zlib-rs, the
 window's eframe/egui, winit, glutin and glow, rfd on Windows, and their dependencies, under MIT, Apache-2.0, ISC, BSD,
 Zlib, Unicode-3.0 and CDLA-Permissive-2.0 (webpki-roots' Mozilla CA list); each crate's license is in its source. The
 window embeds [Barlow](https://github.com/jpt/barlow) (SIL Open Font License 1.1, `tools/setup/assets/Barlow-OFL.txt`)
