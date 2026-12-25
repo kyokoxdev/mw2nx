@@ -379,7 +379,7 @@ fn dxc(cache: &Path) -> PathBuf {
     let tar = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or("C:\\Windows".into())).join("System32\\tar.exe");
     #[cfg(not(windows))]
     let tar = PathBuf::from("tar");
-    run(&[tar.as_os_str(), "-xf".as_ref(), archive.as_os_str(), "-C".as_ref(), folder.as_os_str()]);
+    run(cache.parent().unwrap(), &[tar.as_os_str(), "-xf".as_ref(), archive.as_os_str(), "-C".as_ref(), folder.as_os_str()]);
     if !path.is_file() {
         die!("{}: the shader compiler is not in the download", path.display());
     }
@@ -405,10 +405,13 @@ fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     c
 }
 
-fn run<S: AsRef<std::ffi::OsStr>>(cmd: &[S]) -> String {
+/// Runs a program in the folder `dir`, with the paths inside that folder made relative to it: tar and the shader tools
+/// read their arguments in Windows' code page and could not open a path with other letters in it.
+fn run<S: AsRef<std::ffi::OsStr>>(dir: &Path, cmd: &[S]) -> String {
     let name = Path::new(&cmd[0]).file_name().unwrap_or_default().to_string_lossy().into_owned();
     let out = command(&cmd[0])
-        .args(&cmd[1..])
+        .args(cmd[1..].iter().map(|a| Path::new(a).strip_prefix(dir).unwrap_or(Path::new(a))))
+        .current_dir(dir)
         .output()
         .unwrap_or_else(|e| die!("cannot start {}: {e}", Path::new(&cmd[0]).display()));
     let tail = |b: &[u8]| String::from_utf8_lossy(&b[b.len().saturating_sub(2000)..]).into_owned();
@@ -508,7 +511,7 @@ fn inflate(path: &Path, out: &Path) -> io::Result<()> {
 }
 
 /// The front half of one shader library: zones, containers, HLSL; returns the HLSL files.
-fn shader_sources(pack: &str, dst: &Path, work: &Path, tools: &Path, jobs: usize) -> Vec<PathBuf> {
+fn shader_sources(pack: &str, out: &Path, dst: &Path, work: &Path, tools: &Path, jobs: usize) -> Vec<PathBuf> {
     let list = |dir: &Path, keep: &dyn Fn(&str) -> bool| -> Vec<PathBuf> {
         let mut v: Vec<PathBuf> = fs::read_dir(dir)
             .unwrap_or_else(|e| die!("{}: {e}", dir.display()))
@@ -546,9 +549,11 @@ fn shader_sources(pack: &str, dst: &Path, work: &Path, tools: &Path, jobs: usize
     let mut cmd = vec![tools.join(format!("zone_containers{EXE}")), cdir.clone()];
     cmd.extend(list(&zdir, &|_| true));
     progress("  reading the shaders out of the zones".into(), 0.0);
-    say!("  {} {}", last_line(&run(&cmd)), took(&mut t));
+    say!("  {} {}", last_line(&run(out, &cmd)), took(&mut t));
     let _ = fs::remove_dir_all(&zdir);
-    let hlsl_out = run(&[tools.join(format!("mw2_hlsl{EXE}")), cdir, hdir.clone(), tools.join("shader_common.h")]);
+    let common = work.join("shader_common.h");
+    fs::copy(tools.join("shader_common.h"), &common).unwrap_or_else(|e| die!("{}: {e}", common.display()));
+    let hlsl_out = run(out, &[tools.join(format!("mw2_hlsl{EXE}")), cdir, hdir.clone(), common]);
     say!("  {} {}", last_line(&hlsl_out), took(&mut t));
     let mut hlsl = vec![];
     let mut stack = vec![hdir];
@@ -616,12 +621,13 @@ fn compile(packs: &[(PathBuf, Vec<PathBuf>)], cache: &Path, dxc_exe: &Path, jobs
 /// tools/mw2shaders/build_mw2mp_shaders.sh builds them. mw2mp: the multiplayer's zones; mw2sp: every other one.
 fn shaders(dst: &Path, work: &Path, tools: &Path, dxc_exe: &Path, jobs: usize) {
     let names = ["mw2mp_shaders", "mw2sp_shaders"];
+    let out = work.parent().unwrap(); // dst is in it too
     let packs: Vec<(PathBuf, Vec<PathBuf>)> = names
         .iter()
         .enumerate()
         .map(|(i, p)| {
             step(4 + i);
-            (work.join(p), shader_sources(p, dst, &work.join(p), tools, jobs))
+            (work.join(p), shader_sources(p, out, dst, &work.join(p), tools, jobs))
         })
         .collect();
     step(6);
@@ -634,9 +640,9 @@ fn shaders(dst: &Path, work: &Path, tools: &Path, dxc_exe: &Path, jobs: usize) {
         let (spvpack, spvidx) = (dst.join(format!("{name}.spvpack")), dst.join(format!("{name}.spvidx")));
         let part = dst.join(format!("{name}.spvpack.part"));
         let _ = fs::remove_file(&part); // left by a stopped run: mw2_pack does not overwrite
-        run(&[pack_exe.as_os_str(), w.join("containers").as_os_str(), w.join("spirv").as_os_str(), part.as_os_str()]);
+        run(out, &[pack_exe.as_os_str(), w.join("containers").as_os_str(), w.join("spirv").as_os_str(), part.as_os_str()]);
         fs::rename(&part, &spvpack).unwrap_or_else(|e| die!("{}: {e}", spvpack.display()));
-        run(&[pack_exe.as_os_str(), "--index".as_ref(), spvpack.as_os_str(), spvidx.as_os_str()]);
+        run(out, &[pack_exe.as_os_str(), "--index".as_ref(), spvpack.as_os_str(), spvidx.as_os_str()]);
         let size = fs::metadata(&spvpack).map_or(0, |m| m.len());
         say!("  {} ({} MB)", spvpack.display(), size >> 20);
     }

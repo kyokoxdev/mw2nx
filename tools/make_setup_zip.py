@@ -7,7 +7,7 @@
                                              tools/xenosrecomp/build_tools.sh build them), and shader_common.h
   pipelines/                                 the Campaign's pipeline lists (mw2sp/pipelines)
   mods/                                      the bundled script mods (mw2mp/mods)
-  LICENSE, THIRD_PARTY_NOTICES.md
+  LICENSE, THIRD_PARTY_NOTICES.md, Barlow-OFL.txt
 
 No game data goes in it. Needs g++ (static libstdc++) and x86_64-w64-mingw32-g++ (13 or later), cargo with the
 x86_64-unknown-linux-gnu and x86_64-pc-windows-gnu targets, cargo-zigbuild with zig (in PATH, or pip's ziglang) for the
@@ -88,12 +88,12 @@ def main():
     target = data / "release" / "setup-target"
     # Linux: linked against glibc 2.28 with zig, so it runs beyond the build machine's distribution (a static musl
     # program cannot load the X11, Wayland and OpenGL libraries the window needs).
-    for build, triple, exe in ((["zigbuild"], "x86_64-unknown-linux-gnu.2.28", "mw2nx-setup"),
-                               (["build"], "x86_64-pc-windows-gnu", "mw2nx-setup.exe")):
-        subprocess.run(["cargo", *build, "--release", "--locked", "--target", triple, "--target-dir", str(target)],
+    for command, triple, exe in ((["zigbuild"], "x86_64-unknown-linux-gnu.2.28", "mw2nx-setup"),
+                                 (["build"], "x86_64-pc-windows-gnu", "mw2nx-setup.exe")):
+        subprocess.run(["cargo", *command, "--release", "--locked", "--target", triple, "--target-dir", str(target)],
                        cwd=ROOT / "tools" / "setup", check=True)
         shutil.copy2(target / triple.split(".")[0] / "release" / exe, kit)
-    for src in (ROOT / "LICENSE", ROOT / "THIRD_PARTY_NOTICES.md"):
+    for src in (ROOT / "LICENSE", ROOT / "THIRD_PARTY_NOTICES.md", ROOT / "tools" / "setup" / "assets" / "Barlow-OFL.txt"):
         shutil.copy2(src, kit)
     shutil.copytree(ROOT / "mw2sp" / "pipelines", kit / "pipelines")
     shutil.copytree(ROOT / "mw2mp" / "mods", kit / "mods")
