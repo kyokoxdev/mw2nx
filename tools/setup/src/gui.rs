@@ -3,22 +3,27 @@
 //! (settings.rs).
 use crate::settings::{self, GAMES, GameConfig, Setting, V};
 use crate::{Event, STEPS};
-use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, RichText, Stroke, Vec2, pos2, vec2};
+use eframe::egui::{self, Align2, Color32, CornerRadius, FontFamily, FontId, RichText, Stroke, Vec2, pos2, vec2};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-const BG: Color32 = Color32::from_rgb(0x14, 0x16, 0x1b);
-const CARD: Color32 = Color32::from_rgb(0x1d, 0x20, 0x27);
-const EDGE: Color32 = Color32::from_rgb(0x2b, 0x2f, 0x39);
-const TEXT: Color32 = Color32::from_rgb(0xe6, 0xe8, 0xee);
-const DIM: Color32 = Color32::from_rgb(0x8b, 0x91, 0x9e);
-const ACCENT: Color32 = Color32::from_rgb(0x4f, 0x8c, 0xff);
-const GREEN: Color32 = Color32::from_rgb(0x4c, 0xc3, 0x7a);
-const RED: Color32 = Color32::from_rgb(0xef, 0x5b, 0x5b);
-const AMBER: Color32 = Color32::from_rgb(0xf2, 0xb3, 0x4c);
-const FIELD: Color32 = Color32::from_rgb(0x2a, 0x2e, 0x38);
+const BG: Color32 = Color32::from_rgb(0x18, 0x19, 0x14);
+const RAIL: Color32 = Color32::from_rgb(0x10, 0x11, 0x0d);
+const RAISED: Color32 = Color32::from_rgb(0x28, 0x2a, 0x21);
+/// A box in the page.
+const BOX: Color32 = Color32::from_rgb(0x1f, 0x21, 0x1a);
+const LINE: Color32 = Color32::from_rgb(0x30, 0x32, 0x28);
+const TEXT: Color32 = Color32::from_rgb(0xec, 0xeb, 0xe2);
+const DIM: Color32 = Color32::from_rgb(0xa8, 0xa8, 0x99);
+/// The lime of the logo's outline: the main button, what is chosen, progress.
+const ACCENT: Color32 = Color32::from_rgb(0x9b, 0xcf, 0x46);
+/// Behind something chosen, and the text on ACCENT.
+const CHOSEN: Color32 = Color32::from_rgb(0x32, 0x3d, 0x1d);
+const INK: Color32 = Color32::from_rgb(0x14, 0x1a, 0x08);
+const RED: Color32 = Color32::from_rgb(0xf0, 0x7a, 0x68);
+const AMBER: Color32 = Color32::from_rgb(0xe3, 0xb0, 0x5e);
 
 enum Screen {
     Choose,
@@ -28,6 +33,8 @@ enum Screen {
 }
 
 struct App {
+    art: egui::TextureHandle,
+    wordmark: egui::TextureHandle,
     here: PathBuf,
     jobs: usize,
     iso: Option<PathBuf>,
@@ -48,11 +55,13 @@ struct App {
 }
 
 pub fn run(here: PathBuf, jobs: usize) -> eframe::Result {
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).unwrap_or_default();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("mw2nx Setup Tool")
-            .with_inner_size([860.0, 660.0])
-            .with_min_inner_size([720.0, 560.0]),
+            .with_icon(icon)
+            .with_inner_size([960.0, 680.0])
+            .with_min_inner_size([880.0, 580.0]),
         centered: true,
         ..Default::default()
     };
@@ -63,7 +72,15 @@ pub fn run(here: PathBuf, jobs: usize) -> eframe::Result {
             style(&cc.egui_ctx);
             let (tx, events) = mpsc::channel();
             let _ = crate::WINDOW.set((tx, cc.egui_ctx.clone()));
+            let texture = |name: &str, png: &[u8]| -> Result<egui::TextureHandle, Box<dyn std::error::Error + Send + Sync>> {
+                let i = eframe::icon_data::from_png_bytes(png)?;
+                let image = egui::ColorImage::from_rgba_unmultiplied([i.width as usize, i.height as usize], &i.rgba);
+                let smooth = egui::TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear));
+                Ok(cc.egui_ctx.load_texture(name, image, smooth))
+            };
             let app = App {
+                art: texture("rail", include_bytes!("../assets/rail.png"))?,
+                wordmark: texture("wordmark", include_bytes!("../assets/wordmark.png"))?,
                 iso: crate::found_iso(&here),
                 out: here.join("sd"),
                 settings_tab: false,
@@ -86,76 +103,259 @@ pub fn run(here: PathBuf, jobs: usize) -> eframe::Result {
     )
 }
 
+fn semibold() -> FontFamily {
+    FontFamily::Name("semibold".into())
+}
+
+fn bold(text: impl Into<String>, size: f32) -> RichText {
+    RichText::new(text).font(FontId::new(size, semibold()))
+}
+
+fn dim(text: impl Into<String>) -> RichText {
+    RichText::new(text).size(14.0).color(DIM)
+}
+
 fn style(ctx: &egui::Context) {
-    use egui::{FontFamily::*, FontId, TextStyle};
+    use egui::{FontFamily::*, TextStyle};
+    // Barlow first; egui's own fonts stay behind it for the characters it lacks.
+    let mut fonts = egui::FontDefinitions::default();
+    for (name, data) in [
+        ("Barlow", &include_bytes!("../assets/Barlow-Regular.ttf")[..]),
+        ("Barlow SemiBold", &include_bytes!("../assets/Barlow-SemiBold.ttf")[..]),
+    ] {
+        fonts.font_data.insert(name.into(), std::sync::Arc::new(egui::FontData::from_static(data)));
+    }
+    let regular = fonts.families.get_mut(&Proportional).unwrap();
+    let mut heavy = regular.clone();
+    regular.insert(0, "Barlow".into());
+    heavy.insert(0, "Barlow SemiBold".into());
+    fonts.families.insert(semibold(), heavy);
+    ctx.set_fonts(fonts);
+
     ctx.set_theme(egui::Theme::Dark);
     ctx.all_styles_mut(|s| {
         s.text_styles = [
-            (TextStyle::Heading, FontId::new(26.0, Proportional)),
-            (TextStyle::Body, FontId::new(15.0, Proportional)),
+            (TextStyle::Heading, FontId::new(28.0, semibold())),
+            (TextStyle::Body, FontId::new(16.0, Proportional)),
             (TextStyle::Button, FontId::new(15.0, Proportional)),
             (TextStyle::Monospace, FontId::new(12.5, Monospace)),
-            (TextStyle::Small, FontId::new(12.5, Proportional)),
+            (TextStyle::Small, FontId::new(14.0, Proportional)),
         ]
         .into();
-        s.spacing.item_spacing = vec2(10.0, 10.0);
+        s.spacing.item_spacing = vec2(10.0, 8.0);
         s.spacing.button_padding = vec2(14.0, 7.0);
+        s.spacing.interact_size.y = 30.0;
+        s.spacing.slider_width = 170.0;
+        s.spacing.slider_rail_height = 4.0;
+        s.spacing.scroll.bar_width = 8.0;
         let v = &mut s.visuals;
-        v.panel_fill = BG;
-        v.window_fill = CARD;
-        v.override_text_color = Some(TEXT);
-        v.selection.bg_fill = ACCENT;
-        v.hyperlink_color = ACCENT;
-        for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active] {
-            w.corner_radius = CornerRadius::same(8);
+        (v.panel_fill, v.window_fill, v.extreme_bg_color) = (BG, BG, RAIL);
+        v.text_edit_bg_color = Some(RAISED);
+        v.window_stroke = Stroke::new(1.0, LINE);
+        (v.window_corner_radius, v.menu_corner_radius) = (CornerRadius::same(8), CornerRadius::same(6));
+        (v.selection.bg_fill, v.selection.stroke) = (CHOSEN, Stroke::new(1.0, ACCENT));
+        v.slider_trailing_fill = true;
+        v.interact_cursor = Some(egui::CursorIcon::PointingHand);
+        v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, TEXT);
+        v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, LINE);
+        for (w, fill) in [
+            (&mut v.widgets.inactive, RAISED),
+            (&mut v.widgets.hovered, Color32::from_rgb(0x36, 0x39, 0x2d)),
+            (&mut v.widgets.active, Color32::from_rgb(0x40, 0x44, 0x35)),
+            (&mut v.widgets.open, Color32::from_rgb(0x36, 0x39, 0x2d)),
+        ] {
+            (w.bg_fill, w.weak_bg_fill, w.fg_stroke) = (fill, fill, Stroke::new(1.5, TEXT));
+            (w.bg_stroke, w.corner_radius, w.expansion) = (Stroke::NONE, CornerRadius::same(5), 0.0);
         }
-        v.widgets.inactive.weak_bg_fill = Color32::from_rgb(0x2a, 0x2e, 0x38);
-        v.widgets.hovered.weak_bg_fill = Color32::from_rgb(0x34, 0x39, 0x45);
-        v.widgets.active.weak_bg_fill = Color32::from_rgb(0x3d, 0x43, 0x50);
+        v.widgets.active.bg_stroke = Stroke::new(1.5, ACCENT); // also what has the keyboard focus
     });
 }
 
-fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    egui::Frame::new()
-        .fill(CARD)
-        .stroke(Stroke::new(1.0, EDGE))
-        .corner_radius(10)
-        .inner_margin(16)
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            add(ui)
-        })
-        .inner
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Primary,
+    Danger,
+    Plain,
+    /// Text only.
+    Quiet,
 }
 
-/// A large button; padding, not a minimum size, so the text stays centred in any layout.
-fn big(ui: &mut egui::Ui, text: &str, fill: Option<Color32>, enabled: bool) -> bool {
+fn button(ui: &mut egui::Ui, text: impl Into<String>, kind: Kind, enabled: bool) -> egui::Response {
     ui.scope(|ui| {
-        ui.spacing_mut().button_padding = vec2(30.0, 10.0);
-        let color = if fill.is_some() && enabled { Color32::WHITE } else { TEXT };
-        let mut button = egui::Button::new(RichText::new(text).size(16.0).strong().color(color)).corner_radius(8);
-        if let Some(fill) = fill {
-            button = button.fill(if enabled { fill } else { EDGE });
+        let w = &mut ui.visuals_mut().widgets;
+        let filled = match kind {
+            Kind::Primary if enabled => Some((ACCENT, Color32::from_rgb(0xae, 0xe0, 0x5c))),
+            Kind::Danger => Some((RED, Color32::from_rgb(0xff, 0x94, 0x83))),
+            _ => None,
+        };
+        if let Some((fill, hovered)) = filled {
+            (w.inactive.weak_bg_fill, w.hovered.weak_bg_fill, w.active.weak_bg_fill) = (fill, hovered, hovered);
+            w.active.bg_stroke.color = TEXT;
+            for w in [&mut w.inactive, &mut w.hovered, &mut w.active] {
+                w.fg_stroke.color = INK;
+            }
         }
-        ui.add_enabled(enabled, button).clicked()
+        if kind == Kind::Quiet {
+            for w in [&mut w.inactive, &mut w.hovered, &mut w.active] {
+                w.weak_bg_fill = Color32::TRANSPARENT;
+            }
+            w.inactive.fg_stroke.color = DIM;
+            ui.spacing_mut().button_padding.x = 0.0;
+        }
+        let text = if matches!(kind, Kind::Primary | Kind::Danger) {
+            ui.spacing_mut().button_padding = vec2(22.0, 8.0);
+            bold(text, 16.0)
+        } else {
+            RichText::new(text)
+        };
+        ui.add_enabled(enabled, egui::Button::new(text))
     })
     .inner
 }
 
-fn primary(ui: &mut egui::Ui, text: &str, enabled: bool) -> bool {
-    big(ui, text, Some(ACCENT), enabled)
+/// Buttons side by side, one of them chosen: the index of the one clicked.
+fn segmented(ui: &mut egui::Ui, labels: &[&str], chosen: Option<usize>) -> Option<usize> {
+    let font = FontId::proportional(15.0);
+    let galleys: Vec<_> = labels.iter().map(|l| ui.painter().layout_no_wrap(l.to_string(), font.clone(), Color32::PLACEHOLDER)).collect();
+    let (pad, height) = (12.0, 30.0);
+    let width = galleys.iter().map(|g| g.size().x + 2.0 * pad).sum::<f32>();
+    let (rect, all) = ui.allocate_exact_size(vec2(width, height), egui::Sense::hover());
+    ui.painter().rect_filled(rect, 5, RAISED);
+    let (mut x, mut clicked) = (rect.left(), None);
+    for (i, g) in galleys.into_iter().enumerate() {
+        let cell = egui::Rect::from_min_size(pos2(x, rect.top()), vec2(g.size().x + 2.0 * pad, height));
+        x = cell.right();
+        let r = ui.interact(cell, all.id.with(i), egui::Sense::click());
+        if r.clicked() {
+            clicked = Some(i);
+        }
+        let color = if chosen == Some(i) {
+            ui.painter().rect_filled(cell, 5, CHOSEN);
+            ACCENT
+        } else if r.hovered() {
+            TEXT
+        } else {
+            DIM
+        };
+        let color = if ui.is_enabled() { color } else { DIM };
+        focus_ring(ui, &r);
+        ui.painter().galley(cell.center() - g.size() / 2.0, g, color);
+    }
+    clicked
 }
 
-/// A round mark: done (a tick), current (a spinner), to do (a ring), or failed (a cross); size is the diameter.
-fn mark(ui: &mut egui::Ui, state: Mark, size: f32) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), egui::Sense::hover());
-    let (c, r, p) = (rect.center(), size / 2.0, ui.painter());
-    let line = |pts: Vec<egui::Pos2>, w: f32| p.add(egui::Shape::line(pts, Stroke::new(w, BG)));
+fn focus_ring(ui: &egui::Ui, r: &egui::Response) {
+    if r.has_focus() {
+        ui.painter().rect_stroke(r.rect, 5, Stroke::new(1.5, ACCENT), egui::StrokeKind::Inside);
+    }
+}
+
+fn toggle(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
+    let (rect, mut r) = ui.allocate_exact_size(vec2(42.0, 24.0), egui::Sense::click());
+    if r.clicked() {
+        *on = !*on;
+        r.mark_changed();
+    }
+    let t = ui.ctx().animate_bool_with_time_and_easing(r.id, *on, 0.15, egui::emath::easing::cubic_out);
+    let off = if r.hovered() { Color32::from_rgb(0x4a, 0x4e, 0x3e) } else { Color32::from_rgb(0x3c, 0x3f, 0x32) };
+    let p = ui.painter();
+    p.rect_filled(rect, 12, off.lerp_to_gamma(ACCENT, t));
+    p.circle_filled(pos2(egui::lerp(rect.left() + 12.0..=rect.right() - 12.0, t), rect.center().y), 8.0, TEXT.lerp_to_gamma(INK, t));
+    if r.has_focus() {
+        p.rect_stroke(rect.expand(3.0), 15, Stroke::new(1.5, ACCENT), egui::StrokeKind::Inside);
+    }
+    r
+}
+
+/// An entry of the rail, with a mark at its right end.
+fn nav(ui: &mut egui::Ui, text: &str, chosen: bool, page: bool, state: Option<Mark>) -> bool {
+    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), if page { 30.0 } else { 36.0 }), egui::Sense::click());
+    if chosen {
+        ui.painter().rect_filled(rect, 5, CHOSEN);
+    } else if r.hovered() {
+        ui.painter().rect_filled(rect, 5, RAISED);
+    }
+    focus_ring(ui, &r);
+    let color = if chosen {
+        ACCENT
+    } else if r.hovered() || !page {
+        TEXT
+    } else {
+        DIM
+    };
+    let font = if page { FontId::proportional(15.0) } else { FontId::new(17.0, semibold()) };
+    ui.painter().text(rect.left_center() + vec2(if page { 28.0 } else { 14.0 }, 0.0), Align2::LEFT_CENTER, text, font, color);
+    if let Some(state) = state {
+        mark(ui, egui::Rect::from_center_size(rect.right_center() - vec2(20.0, 0.0), Vec2::splat(14.0)), state);
+    }
+    r.clicked()
+}
+
+fn modal(id: &str) -> egui::Modal {
+    let frame = egui::Frame::new().fill(BG).stroke(Stroke::new(1.0, LINE)).corner_radius(8).inner_margin(24);
+    egui::Modal::new(egui::Id::unique(id)).frame(frame)
+}
+
+/// The bar at the bottom of a screen: its buttons, from the right. Goes before the screen's own content.
+fn footer(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    let margin = egui::Margin::symmetric(32, 14);
+    egui::Panel::bottom("footer").resizable(false).frame(egui::Frame::new().fill(BG).inner_margin(margin)).show(ui, add);
+}
+
+fn buttons(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    let size = vec2(ui.available_width(), 38.0);
+    ui.allocate_ui_with_layout(size, egui::Layout::right_to_left(egui::Align::Center), add);
+}
+
+/// What is left of the window after the rail and the footer.
+fn body(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    let margin = egui::Margin { left: 32, right: 32, top: 28, bottom: 16 };
+    egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(margin)).show(ui, add);
+}
+
+fn title(ui: &mut egui::Ui, text: &str, subtitle: &str) {
+    ui.heading(text);
+    ui.add_space(-4.0);
+    ui.label(RichText::new(subtitle).color(DIM));
+    ui.add_space(16.0);
+}
+
+/// Lines cut off with an ellipsis, and a button at the right of them, in a box of the given height.
+fn with_button<R>(ui: &mut egui::Ui, rect: egui::Rect, lines: &[RichText], add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let mut row = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::right_to_left(egui::Align::Center)));
+    let r = add(&mut row);
+    let left = row.available_rect_before_wrap();
+    let height = lines.iter().map(|l| if l.text().is_empty() { 0.0 } else { 20.0 }).sum::<f32>();
+    let area = egui::Rect::from_center_size(left.center(), vec2(left.width(), height));
+    let mut text = ui.new_child(egui::UiBuilder::new().max_rect(area).layout(egui::Layout::top_down(egui::Align::Min)));
+    text.spacing_mut().item_spacing.y = 2.0;
+    for l in lines {
+        text.add(egui::Label::new(l.clone()).truncate());
+    }
+    r
+}
+
+/// The disc, drawn: chosen or not.
+fn draw_disc(p: &egui::Painter, c: egui::Pos2, color: Color32) {
+    let s = Stroke::new(2.0, color);
+    p.circle_stroke(c, 27.0, s);
+    p.circle_stroke(c, 9.0, s);
+    p.circle_filled(c, 2.5, color);
+    for start in [-0.35_f32, std::f32::consts::PI - 0.35] {
+        let arc = (0..=8).map(|i| c + 18.0 * Vec2::angled(start - i as f32 * 0.11)).collect();
+        p.add(egui::Shape::line(arc, s));
+    }
+}
+
+/// A round mark: done (a tick), current (a spinner), to do (a ring), or failed (a cross).
+fn mark(ui: &egui::Ui, rect: egui::Rect, state: Mark) {
+    let (c, r, p) = (rect.center(), rect.width() / 2.0, ui.painter());
+    let line = |pts: Vec<egui::Pos2>, w: f32| p.add(egui::Shape::line(pts, Stroke::new(w, INK)));
     match state {
         Mark::Done => {
-            p.circle_filled(c, r, GREEN);
+            p.circle_filled(c, r, ACCENT);
             let k = r / 8.0;
-            line(vec![pos2(c.x - 3.6 * k, c.y + 0.2 * k), pos2(c.x - 1.0 * k, c.y + 2.8 * k), pos2(c.x + 3.8 * k, c.y - 2.6 * k)], 2.2 * k.max(0.8));
+            line(vec![pos2(c.x - 3.6 * k, c.y + 0.2 * k), pos2(c.x - 1.0 * k, c.y + 2.8 * k), pos2(c.x + 3.8 * k, c.y - 2.6 * k)], 2.0 * k.max(0.8));
         }
         Mark::Failed => {
             p.circle_filled(c, r, RED);
@@ -164,10 +364,10 @@ fn mark(ui: &mut egui::Ui, state: Mark, size: f32) {
             line(vec![pos2(c.x + d, c.y - d), pos2(c.x - d, c.y + d)], r / 4.0);
         }
         Mark::Current => {
-            egui::Spinner::new().size(size).color(ACCENT).paint_at(ui, rect);
+            egui::Spinner::new().size(rect.width()).color(ACCENT).paint_at(ui, rect);
         }
         Mark::Todo => {
-            p.circle_stroke(c, r - 1.0, Stroke::new(1.5, EDGE));
+            p.circle_stroke(c, r - 1.0, Stroke::new(1.5, Color32::from_rgb(0x4a, 0x4e, 0x3e)));
         }
     }
 }
@@ -224,111 +424,133 @@ impl App {
         std::thread::spawn(move || crate::setup(&here, &iso, &out, jobs, false));
     }
 
-    fn header(&self, ui: &mut egui::Ui, subtitle: &str) {
-        ui.label(RichText::new("MW2NX").size(13.0).strong().color(ACCENT));
-        ui.add_space(-6.0);
-        ui.heading(RichText::new("Setup").strong());
-        ui.label(RichText::new(subtitle).color(DIM));
-        ui.add_space(8.0);
+    fn choose_iso(&mut self) {
+        match choose(false) {
+            Some(p) => (self.iso, self.hint) = (Some(p), None),
+            None if cfg!(not(windows)) => self.hint = Some("No file chooser here: drop the .iso on this window."),
+            None => {}
+        }
     }
 
     fn choose_screen(&mut self, ui: &mut egui::Ui) {
-        self.header(ui, "Makes the game files and the shader libraries from your own Modern Warfare 2 disc.");
-        card(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.set_max_width(ui.available_width() - 130.0);
-                    ui.label(RichText::new("Disc image").small().color(DIM));
-                    match &self.iso {
-                        Some(iso) => {
-                            let name = iso.file_name().unwrap_or_default().to_string_lossy();
-                            ui.add(egui::Label::new(RichText::new(name).strong()).truncate());
-                            let folder = iso.parent().map(|p| p.display().to_string()).unwrap_or_default();
-                            ui.add(egui::Label::new(RichText::new(folder).small().color(DIM)).truncate());
-                        }
-                        None => {
-                            ui.label(RichText::new("No disc image chosen").strong().color(DIM));
-                            ui.label(RichText::new("Drop your .iso on this window, or choose it.").small().color(DIM));
-                        }
-                    }
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Choose…").clicked() {
-                        match choose(false) {
-                            Some(p) => (self.iso, self.hint) = (Some(p), None),
-                            None if cfg!(not(windows)) => self.hint = Some("No file chooser here: drop the .iso on this window."),
-                            None => {}
-                        }
-                    }
-                });
-            });
-            if let Some(hint) = self.hint {
-                ui.label(RichText::new(hint).small().color(AMBER));
+        footer(ui, |ui| {
+            buttons(ui, |ui| {
+                if button(ui, "Start", Kind::Primary, self.iso.is_some()).clicked() {
+                    self.start();
+                }
+                if let Some(hint) = self.hint {
+                    ui.label(dim(hint).color(AMBER));
+                } else if self.iso.is_none() {
+                    ui.label(dim("Choose your disc image first."));
+                }
+            })
+        });
+        body(ui, |ui| {
+            title(ui, "Install", "Makes the game files and the shader libraries from your own Modern Warfare 2 disc.");
+
+            // The whole box takes a click; the button is for the keyboard, and says so.
+            let (rect, zone) = ui.allocate_exact_size(vec2(ui.available_width(), 116.0), egui::Sense::CLICK);
+            let dropping = ui.input(|i| !i.raw.hovered_files.is_empty());
+            let edge = if dropping { ACCENT } else { Color32::from_rgb(0x5a, 0x5e, 0x4b) };
+            let fill = if dropping || zone.hovered() { RAISED } else { BOX };
+            ui.painter().rect_filled(rect, 8, fill);
+            if self.iso.is_some() && !dropping {
+                ui.painter().rect_stroke(rect, 8, Stroke::new(1.0, LINE), egui::StrokeKind::Inside);
+            } else {
+                let r = rect.shrink(1.0);
+                let corners = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
+                ui.painter().extend(egui::Shape::dashed_line(&corners, Stroke::new(1.5, edge), 7.0, 5.0));
             }
-        });
-        card(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.set_max_width(ui.available_width() - 130.0);
-                    ui.label(RichText::new("Output folder").small().color(DIM));
-                    ui.add(egui::Label::new(RichText::new(self.out.display().to_string()).strong()).truncate());
-                    ui.label(RichText::new("Needs about 10 GB of free space.").small().color(DIM));
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Change…").clicked()
-                        && let Some(p) = choose(true)
-                    {
-                        self.out = p;
-                    }
-                });
-            });
-        });
-        ui.add_space(6.0);
-        card(ui, |ui| {
-            ui.label(RichText::new("What happens").small().color(DIM));
+            let on = self.iso.is_some() || dropping;
+            draw_disc(ui.painter(), rect.left_center() + vec2(54.0, 0.0), if on { ACCENT } else { DIM });
+            let (lines, action) = match &self.iso {
+                Some(iso) if !dropping => {
+                    let folder = iso.parent().map(|p| p.display().to_string()).unwrap_or_default();
+                    ([bold(iso.file_name().unwrap_or_default().to_string_lossy(), 17.0), dim(folder)], "Change…")
+                }
+                _ => ([bold("Drop your disc image here", 17.0), dim("The .iso of your Xbox 360 disc")], "Choose…"),
+            };
+            let inner = egui::Rect::from_min_max(rect.min + vec2(102.0, 0.0), rect.max - vec2(20.0, 0.0));
+            if with_button(ui, inner, &lines, |ui| button(ui, action, Kind::Plain, true).clicked()) || zone.clicked() {
+                self.choose_iso();
+            }
+
+            ui.add_space(20.0);
+            ui.label(bold("Output folder", 16.0));
+            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 68.0), egui::Sense::hover());
+            ui.painter().rect_filled(rect, 8, BOX);
+            ui.painter().rect_stroke(rect, 8, Stroke::new(1.0, LINE), egui::StrokeKind::Inside);
+            let lines = [RichText::new(self.out.display().to_string()), dim("Needs about 10 GB of free space.")];
+            if with_button(ui, rect.shrink2(vec2(20.0, 0.0)), &lines, |ui| button(ui, "Change…", Kind::Plain, true).clicked())
+                && let Some(p) = choose(true)
+            {
+                self.out = p;
+            }
+
+            ui.add_space(20.0);
+            ui.label(bold("What happens", 16.0));
+            ui.spacing_mut().interact_size.y = 20.0;
             for line in [
                 "Your disc is checked first; nothing is downloaded before that.",
                 "Title Update 6 and Microsoft's shader compiler are downloaded.",
                 "The disc is extracted and both shader libraries are built: 10 to 30 minutes.",
             ] {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("•").color(ACCENT));
-                    ui.label(line);
-                });
-            }
-        });
-        ui.with_layout(egui::Layout::bottom_up(egui::Align::Max), |ui| {
-            if primary(ui, "Start", self.iso.is_some()) {
-                self.start();
-            }
-        });
-    }
-
-    fn steps(&self, ui: &mut egui::Ui, failed: bool) {
-        card(ui, |ui| {
-            for (i, label) in STEPS.iter().enumerate() {
-                ui.horizontal(|ui| {
-                    let state = match i.cmp(&self.step) {
-                        std::cmp::Ordering::Less => Mark::Done,
-                        std::cmp::Ordering::Equal if failed => Mark::Failed,
-                        std::cmp::Ordering::Equal => Mark::Current,
-                        std::cmp::Ordering::Greater => Mark::Todo,
-                    };
-                    let color = if i > self.step { DIM } else { TEXT };
-                    let current = i == self.step;
-                    mark(ui, state, 18.0);
-                    let text = RichText::new(*label).color(color);
-                    ui.label(if current { text.strong() } else { text });
+                    let (dot, _) = ui.allocate_exact_size(vec2(8.0, 20.0), egui::Sense::hover());
+                    ui.painter().circle_filled(dot.center(), 2.5, DIM);
+                    ui.label(RichText::new(line).color(DIM));
                 });
             }
         });
     }
 
-    fn details(&self, ui: &mut egui::Ui, open: bool) {
-        egui::CollapsingHeader::new(RichText::new("Details").color(DIM)).default_open(open).show(ui, |ui| {
-            egui::Frame::new().fill(Color32::from_rgb(0x10, 0x12, 0x16)).corner_radius(8).inner_margin(10).show(ui, |ui| {
-                egui::ScrollArea::vertical().max_height(ui.available_height().max(80.0)).stick_to_bottom(true).show(ui, |ui| {
+    /// The steps down a line; under the current one its progress, or why it failed.
+    fn steps(&self, ui: &mut egui::Ui, error: Option<&str>) {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let mut last: Option<egui::Rect> = None;
+        for (i, label) in STEPS.iter().enumerate() {
+            let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), egui::Sense::hover());
+            let at = egui::Rect::from_center_size(row.left_center() + vec2(10.0, 0.0), Vec2::splat(18.0));
+            if let Some(last) = last {
+                let color = if i <= self.step { ACCENT.gamma_multiply(0.55) } else { LINE };
+                ui.painter().vline(at.center().x, last.bottom() + 3.0..=at.top() - 3.0, Stroke::new(1.5, color));
+            }
+            last = Some(at);
+            let (state, font, color) = match i.cmp(&self.step) {
+                std::cmp::Ordering::Less => (Mark::Done, FontId::proportional(16.0), TEXT),
+                std::cmp::Ordering::Equal if error.is_some() => (Mark::Failed, FontId::new(16.0, semibold()), TEXT),
+                std::cmp::Ordering::Equal => (Mark::Current, FontId::new(16.0, semibold()), TEXT),
+                std::cmp::Ordering::Greater => (Mark::Todo, FontId::proportional(16.0), DIM),
+            };
+            mark(ui, at, state);
+            ui.painter().text(row.left_center() + vec2(34.0, 0.0), Align2::LEFT_CENTER, *label, font, color);
+            if i != self.step {
+                continue;
+            }
+            egui::Frame::new().inner_margin(egui::Margin { left: 34, right: 0, top: 2, bottom: 10 }).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 6.0;
+                if let Some(error) = error {
+                    ui.add(egui::Label::new(RichText::new(error).size(15.0).color(RED)).wrap().selectable(true));
+                    return;
+                }
+                let (text, fraction) = self.progress.clone().unwrap_or_default();
+                let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 6.0), egui::Sense::hover());
+                ui.painter().rect_filled(bar, 3, RAISED);
+                ui.painter().rect_filled(bar.with_max_x(bar.left() + bar.width() * fraction.clamp(0.0, 1.0)), 3, ACCENT);
+                let text = if text.trim().is_empty() { "Working…" } else { text.trim() };
+                ui.add(egui::Label::new(dim(text)).truncate());
+            });
+        }
+        ui.add_space(8.0);
+        ui.spacing_mut().item_spacing.y = 8.0;
+    }
+
+    fn details(&self, ui: &mut egui::Ui) {
+        egui::CollapsingHeader::new(dim("Details")).show_unindented(ui, |ui| {
+            egui::Frame::new().fill(RAIL).corner_radius(5).inner_margin(10).show(ui, |ui| {
+                egui::ScrollArea::vertical().max_height(ui.available_height().max(90.0)).stick_to_bottom(true).show(ui, |ui| {
                     ui.set_width(ui.available_width());
+                    ui.spacing_mut().item_spacing.y = 3.0;
                     for line in &self.log {
                         ui.label(RichText::new(line).monospace().color(DIM));
                     }
@@ -338,75 +560,120 @@ impl App {
     }
 
     fn running_screen(&mut self, ui: &mut egui::Ui) {
-        self.header(ui, "Keep this window open. If it stops, start it again to carry on.");
-        self.steps(ui, false);
-        card(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(STEPS[self.step]).strong());
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(RichText::new(mmss(self.started.elapsed())).monospace().color(DIM));
-                });
+        body(ui, |ui| {
+            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                let top = ui.cursor().right_top() + vec2(0.0, 18.0);
+                ui.painter().text(top, Align2::RIGHT_CENTER, mmss(self.started.elapsed()), FontId::proportional(20.0), DIM);
+                title(ui, "Making your game files", "Keep this window open. If it stops, start it again to carry on.");
+                self.steps(ui, None);
+                self.details(ui);
             });
-            let (text, fraction) = self.progress.clone().unwrap_or_default();
-            ui.add(egui::ProgressBar::new(fraction).desired_height(8.0).fill(ACCENT).corner_radius(4).animate(fraction == 0.0));
-            ui.label(RichText::new(text.trim()).small().color(DIM));
         });
-        self.details(ui, false);
         ui.ctx().request_repaint_after(Duration::from_millis(500));
     }
 
     fn done_screen(&mut self, ui: &mut egui::Ui) {
-        let atmosphere = self.out.join("atmosphere");
-        ui.add_space(24.0);
-        ui.vertical_centered(|ui| {
-            mark(ui, Mark::Done, 64.0);
-            ui.add_space(8.0);
-            ui.heading(RichText::new("Your files are ready").strong());
-            ui.label(RichText::new(format!("Finished in {}", mmss(self.took))).color(DIM));
-        });
-        ui.add_space(12.0);
-        card(ui, |ui| {
-            ui.label(RichText::new("Next").small().color(DIM));
-            ui.label("1.  Copy this folder to the root of your SD card (merge it with the one there):");
-            ui.add(egui::Label::new(RichText::new(atmosphere.display().to_string()).monospace().color(ACCENT)).selectable(true));
-            ui.label("2.  Install the NSP on the console.");
-            ui.label("3.  Start Call of Duty: Modern Warfare 2 from the HOME menu.");
-        });
-        ui.label(RichText::new("These files come from your disc: never share them.").color(AMBER));
-        ui.with_layout(egui::Layout::bottom_up(egui::Align::Max), |ui| {
-            ui.horizontal(|ui| {
-                if primary(ui, "Open folder", true) {
+        footer(ui, |ui| {
+            buttons(ui, |ui| {
+                if button(ui, "Open folder", Kind::Primary, true).clicked() {
                     open_folder(&self.out);
                 }
-                if big(ui, "Close", None, true) {
+                if button(ui, "Close", Kind::Plain, true).clicked() {
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                 }
-            });
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.label(dim("These files come from your disc: never share them.").color(AMBER));
+                });
+            })
+        });
+        body(ui, |ui| {
+            let (at, _) = ui.allocate_exact_size(Vec2::splat(52.0), egui::Sense::hover());
+            mark(ui, at, Mark::Done);
+            ui.add_space(8.0);
+            title(ui, "Your files are ready", &format!("Finished in {}", mmss(self.took)));
+            let path = self.out.join("atmosphere").display().to_string();
+            for (i, line) in [
+                "Copy this folder to the root of your SD card (merge it with the one there):",
+                "Install the NSP on the console.",
+                "Start Call of Duty: Modern Warfare 2 from the HOME menu.",
+            ]
+            .iter()
+            .enumerate()
+            {
+                ui.horizontal(|ui| {
+                    ui.add_sized([18.0, 24.0], egui::Label::new(bold((i + 1).to_string(), 16.0).color(ACCENT)));
+                    ui.label(*line);
+                });
+                if i == 0 {
+                    egui::Frame::new().outer_margin(egui::Margin { left: 28, ..Default::default() }).fill(RAIL).corner_radius(5).show(ui, |ui| {
+                        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), egui::Sense::hover());
+                        let lines = [RichText::new(&path)];
+                        if with_button(ui, rect.shrink2(vec2(14.0, 0.0)), &lines, |ui| button(ui, "Copy path", Kind::Quiet, true).clicked()) {
+                            ui.ctx().copy_text(path.clone());
+                        }
+                    });
+                }
+                ui.add_space(8.0);
+            }
         });
     }
 
     fn failed_screen(&mut self, ui: &mut egui::Ui, error: String) {
-        self.header(ui, "The setup stopped.");
-        self.steps(ui, true);
-        egui::Frame::new()
-            .fill(Color32::from_rgb(0x2a, 0x17, 0x1a))
-            .stroke(Stroke::new(1.0, Color32::from_rgb(0x5c, 0x2a, 0x2f)))
-            .corner_radius(10)
-            .inner_margin(16)
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.add(egui::Label::new(RichText::new(error).color(Color32::from_rgb(0xff, 0xb4, 0xb4))).selectable(true));
-            });
-        ui.with_layout(egui::Layout::bottom_up(egui::Align::Max), |ui| {
-            ui.horizontal(|ui| {
-                if primary(ui, "Back", true) {
+        footer(ui, |ui| {
+            buttons(ui, |ui| {
+                if button(ui, "Try again", Kind::Primary, true).clicked() {
+                    self.start();
+                }
+                if button(ui, "Back", Kind::Plain, true).clicked() {
                     self.screen = Screen::Choose;
                 }
-                if big(ui, "Close", None, true) {
-                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-                }
+            })
+        });
+        body(ui, |ui| {
+            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                title(ui, "The setup stopped", "What is done is kept: try again to carry on.");
+                self.steps(ui, Some(&error));
+                self.details(ui);
             });
-            self.details(ui, false);
+        });
+    }
+
+    /// The left side: where you are, over the game's art.
+    fn rail(&mut self, ui: &mut egui::Ui) {
+        let rect = ui.max_rect();
+        let size = vec2(rect.width(), rect.width() * self.art.aspect_ratio().recip());
+        let quiet = ui.ctx().animate_bool_with_time(egui::Id::unique("rail art"), self.settings_tab, 0.2);
+        let art = egui::Rect::from_min_size(rect.left_bottom() - vec2(0.0, size.y), size);
+        let uv = egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+        ui.painter().image(self.art.id(), art, uv, Color32::WHITE.gamma_multiply(1.0 - 0.7 * quiet));
+
+        egui::Frame::new().inner_margin(egui::Margin { left: 14, right: 14, top: 20, bottom: 0 }).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 3.0;
+            // Drawn larger than shown, to stay sharp; its lines fade out around it, so that the M is over the entries' text.
+            let (space, _) = ui.allocate_exact_size(vec2(ui.available_width(), 67.0), egui::Sense::hover());
+            let at = egui::Rect::from_min_size(space.min + vec2(8.0, 0.0), self.wordmark.resolution_vec2() / 2.6);
+            ui.painter().image(self.wordmark.id(), at, uv, Color32::WHITE);
+            ui.add_space(16.0);
+            let state = match self.screen {
+                Screen::Choose => None,
+                Screen::Running => Some(Mark::Current),
+                Screen::Done => Some(Mark::Done),
+                Screen::Failed(_) => Some(Mark::Failed),
+            };
+            if nav(ui, "Install", !self.settings_tab, false, state) {
+                self.settings_tab = false;
+            }
+            if nav(ui, "Settings", false, false, None) && !self.settings_tab {
+                self.settings_tab = true;
+                self.settings.follow(&self.out);
+            }
+            if self.settings_tab {
+                for page in settings::pages() {
+                    if nav(ui, page, self.settings.page == page, true, None) {
+                        self.settings.page = page;
+                    }
+                }
+            }
         });
     }
 }
@@ -443,23 +710,15 @@ impl eframe::App for App {
             }
         }
 
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(28)).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                for (settings_tab, name) in [(false, "Install"), (true, "Settings")] {
-                    let text = RichText::new(name).size(16.0).strong();
-                    if ui.selectable_label(self.settings_tab == settings_tab, text).clicked() && self.settings_tab != settings_tab {
-                        self.settings_tab = settings_tab;
-                        if settings_tab {
-                            self.settings.follow(&self.out);
-                        }
-                    }
-                }
-            });
-            ui.separator();
-            if self.settings_tab {
-                self.settings.show(ui);
-                return;
-            }
+        egui::Panel::left("rail")
+            .resizable(false)
+            .exact_size(224.0)
+            .show_separator_line(false)
+            .frame(egui::Frame::new().fill(RAIL))
+            .show(ui, |ui| self.rail(ui));
+        if self.settings_tab {
+            self.settings.show(ui);
+        } else {
             match &self.screen {
                 Screen::Choose => self.choose_screen(ui),
                 Screen::Running => self.running_screen(ui),
@@ -469,7 +728,7 @@ impl eframe::App for App {
                     self.failed_screen(ui, error)
                 }
             }
-        });
+        }
 
         if self.settings.ask(&ctx) {
             self.closing = true;
@@ -477,16 +736,16 @@ impl eframe::App for App {
         }
 
         if self.confirm_close && running {
-            let modal = egui::Modal::new(egui::Id::unique("stop")).show(&ctx, |ui| {
-                ui.set_width(340.0);
-                ui.heading(RichText::new("Stop the setup?").size(20.0).strong());
+            let modal = modal("stop").show(&ctx, |ui| {
+                ui.set_width(380.0);
+                ui.label(bold("Stop the setup?", 20.0));
                 ui.label(RichText::new("What is done is kept: start it again later to carry on.").color(DIM));
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    if ui.add(egui::Button::new(RichText::new("Stop").color(Color32::WHITE)).fill(RED)).clicked() {
+                    if button(ui, "Stop", Kind::Danger, true).clicked() {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                     }
-                    if ui.button("Keep going").clicked() {
+                    if button(ui, "Keep going", Kind::Plain, true).clicked() {
                         (self.confirm_close, self.closing) = (false, false);
                     }
                 });
@@ -613,19 +872,19 @@ impl SettingsTab {
         let Some(leave) = self.asking.take() else { return false };
         let doing = if matches!(leave, Leave::Close) { "closing" } else { "changing the folder" };
         let mut answer = None;
-        let modal = egui::Modal::new(egui::Id::unique("unsaved settings")).show(ctx, |ui| {
-            ui.set_width(360.0);
-            ui.heading(RichText::new("Unsaved settings").size(20.0).strong());
+        let modal = modal("unsaved settings").show(ctx, |ui| {
+            ui.set_width(380.0);
+            ui.label(bold("Unsaved settings", 20.0));
             ui.label(RichText::new(format!("Save the changed settings before {doing}?")).color(DIM));
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if ui.add(egui::Button::new(RichText::new("Save").color(Color32::WHITE)).fill(ACCENT)).clicked() {
+                if button(ui, "Save", Kind::Primary, true).clicked() {
                     answer = Some(true);
                 }
-                if ui.button("Don't save").clicked() {
+                if button(ui, "Don't save", Kind::Plain, true).clicked() {
                     answer = Some(false);
                 }
-                if ui.button("Cancel").clicked() {
+                if button(ui, "Cancel", Kind::Plain, true).clicked() {
                     answer = None;
                     ui.close();
                 }
@@ -648,50 +907,48 @@ impl SettingsTab {
     }
 
     fn show(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            for (game, (_, name)) in GAMES.iter().enumerate() {
-                if ui.selectable_label(self.game == game, *name).clicked() {
-                    self.game = game;
-                }
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Change folder…").on_hover_text("Your SD card, or the game's folder").clicked() {
-                    match choose(true) {
-                        Some(path) if self.dirty() => self.asking = Some(Leave::Folder(path)),
-                        Some(path) => self.set_folder(&path),
-                        None if cfg!(not(windows)) => self.status = ("No folder chooser here (zenity or kdialog).".into(), true),
-                        None => {}
+        footer(ui, |ui| self.bar(ui));
+        body(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.heading(self.page);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if let Some(game) = segmented(ui, &GAMES.map(|(_, name)| name), Some(self.game)) {
+                        self.game = game;
                     }
-                }
-                let path = self.folder.join(format!("{}.toml", GAMES[self.game].0));
-                ui.add(egui::Label::new(RichText::new(path.display().to_string()).small().color(DIM)).truncate());
+                });
+            });
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let change = button(ui, "Change folder…", Kind::Quiet, true).on_hover_text("Your SD card, or the game's folder");
+                    if change.clicked() {
+                        match choose(true) {
+                            Some(path) if self.dirty() => self.asking = Some(Leave::Folder(path)),
+                            Some(path) => self.set_folder(&path),
+                            None if cfg!(not(windows)) => self.status = ("No folder chooser here (zenity or kdialog).".into(), true),
+                            None => {}
+                        }
+                    }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        let path = self.folder.join(format!("{}.toml", GAMES[self.game].0)).display().to_string();
+                        ui.add(egui::Label::new(dim(&path)).truncate()).on_hover_text(path);
+                    });
+                });
+            });
+            ui.add_space(4.0);
+            // The scroll bar goes in the page's margin.
+            let rect = ui.available_rect_before_wrap();
+            let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(rect.with_max_x(rect.right() + 16.0)));
+            egui::ScrollArea::vertical().id_salt((self.game, self.page)).auto_shrink(false).show(&mut ui, |ui| {
+                egui::Frame::new().inner_margin(egui::Margin { right: 16, ..Default::default() }).show(ui, |ui| self.page_list(ui));
             });
         });
-        ui.add_space(4.0);
+    }
 
-        let height = (ui.available_height() - 90.0).max(120.0);
-        ui.horizontal_top(|ui| {
-            ui.vertical(|ui| {
-                ui.set_width(120.0);
-                for page in settings::pages() {
-                    let text = RichText::new(page).size(15.0);
-                    if ui.add_sized([120.0, 30.0], egui::Button::selectable(self.page == page, text)).clicked() {
-                        self.page = page;
-                    }
-                }
-            });
-            card(ui, |ui| {
-                egui::ScrollArea::vertical()
-                    .id_salt((self.game, self.page))
-                    .max_height(height - 34.0)
-                    .min_scrolled_height(height - 34.0)
-                    .auto_shrink(false)
-                    .show(ui, |ui| self.page_list(ui));
-            });
-        });
-
+    fn bar(&mut self, ui: &mut egui::Ui) {
         let (text, error) = &self.status;
-        ui.add(egui::Label::new(RichText::new(text).small().color(if *error { RED } else { DIM })).wrap());
+        if !text.is_empty() {
+            ui.add(egui::Label::new(dim(text).color(if *error { RED } else { ACCENT })).wrap());
+        }
         let c = self.configs[self.game].as_ref();
         let other = 1 - self.game;
         let on_page = self.on_page();
@@ -700,34 +957,33 @@ impl SettingsTab {
         let can_copy = c.zip(self.configs[other].as_ref()).is_some_and(|(c, o)| {
             on_page.iter().any(|s| s.games[other] && c.values[s.key] != o.values[s.key])
         });
-        ui.with_layout(egui::Layout::bottom_up(egui::Align::Max), |ui| {
-            ui.horizontal(|ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if primary(ui, "Save", dirty) {
-                        self.save();
+        buttons(ui, |ui| {
+            if button(ui, "Save", Kind::Primary, dirty).clicked() {
+                self.save();
+            }
+            if button(ui, "Undo changes", Kind::Plain, dirty).clicked() {
+                self.configs.iter_mut().flatten().for_each(GameConfig::undo);
+                self.typing.clear();
+                self.status = (String::new(), false);
+            }
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 24.0;
+                if button(ui, "Reset page", Kind::Quiet, can_reset).clicked() {
+                    let c = self.configs[self.game].as_mut().unwrap();
+                    for s in &on_page {
+                        c.values.insert(s.key, s.default_for(self.game).clone());
                     }
-                    if ui.add_enabled(dirty, egui::Button::new("Undo changes")).clicked() {
-                        self.configs.iter_mut().flatten().for_each(GameConfig::undo);
-                        self.typing.clear();
-                        self.status = (String::new(), false);
+                    self.typing.clear();
+                    self.status = (String::new(), false);
+                }
+                if button(ui, format!("Copy page to {}", GAMES[other].1), Kind::Quiet, can_copy).clicked() {
+                    let values = self.configs[self.game].as_ref().unwrap().values.clone();
+                    let o = self.configs[other].as_mut().unwrap();
+                    for s in on_page.iter().filter(|s| s.games[other]) {
+                        o.values.insert(s.key, values[s.key].clone());
                     }
-                    if ui.add_enabled(can_copy, egui::Button::new(format!("Copy page to {}", GAMES[other].1))).clicked() {
-                        let values = self.configs[self.game].as_ref().unwrap().values.clone();
-                        let o = self.configs[other].as_mut().unwrap();
-                        for s in on_page.iter().filter(|s| s.games[other]) {
-                            o.values.insert(s.key, values[s.key].clone());
-                        }
-                        self.status = (format!("This page now also applies to {}. Save to keep it.", GAMES[other].1), false);
-                    }
-                    if ui.add_enabled(can_reset, egui::Button::new("Reset page")).clicked() {
-                        let c = self.configs[self.game].as_mut().unwrap();
-                        for s in &on_page {
-                            c.values.insert(s.key, s.default_for(self.game).clone());
-                        }
-                        self.typing.clear();
-                        self.status = (String::new(), false);
-                    }
-                });
+                    self.status = (format!("This page now also applies to {}. Save to keep it.", GAMES[other].1), false);
+                }
             });
         });
     }
@@ -744,20 +1000,29 @@ impl SettingsTab {
         for s in on_page {
             if s.group != group {
                 if !group.is_empty() {
-                    ui.add_space(10.0);
+                    ui.add_space(18.0);
                 }
                 group = s.group;
-                ui.label(RichText::new(group).size(13.0).strong().color(ACCENT));
+                if group != self.page {
+                    ui.label(bold(group, 18.0));
+                }
+                ui.add(egui::Separator::default().spacing(6.0));
             }
             let on = s.needs.as_ref().is_none_or(|(key, value)| c.values[key] == *value);
-            let color = if on { TEXT } else { DIM };
             ui.horizontal(|ui| {
                 let right = 300.0_f32.min(ui.available_width() * 0.5);
                 ui.vertical(|ui| {
-                    ui.set_width(ui.available_width() - right - 10.0);
-                    ui.label(RichText::new(s.title).color(color));
+                    ui.set_width(ui.available_width() - right - 16.0);
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    if !on {
+                        ui.disable();
+                    }
+                    if s.help.is_empty() {
+                        ui.add_space(6.0); // level with its control
+                    }
+                    ui.label(s.title);
                     if !s.help.is_empty() {
-                        ui.add(egui::Label::new(RichText::new(s.help).small().color(if on { DIM } else { EDGE })).wrap());
+                        ui.add(egui::Label::new(dim(s.help)).wrap());
                     }
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -771,7 +1036,7 @@ impl SettingsTab {
             if s.key == "input_xbox_layout" {
                 draw_pad(ui, c.values[s.key] == V::Bool(true));
             }
-            ui.add_space(2.0);
+            ui.add_space(8.0);
         }
     }
 }
@@ -782,7 +1047,7 @@ fn control(ui: &mut egui::Ui, s: &Setting, c: &mut GameConfig, typing: &mut Hash
     let mut choices = if s.key == "mw2mp_mod" { mods.to_vec() } else { s.choices.clone() };
     let mut new = None;
     if let (&V::Bool(mut on), true) = (&value, choices.is_empty()) {
-        if ui.checkbox(&mut on, "").changed() {
+        if toggle(ui, &mut on).changed() {
             new = Some(V::Bool(on));
         }
     } else if !choices.is_empty() {
@@ -791,10 +1056,9 @@ fn control(ui: &mut egui::Ui, s: &Setting, c: &mut GameConfig, typing: &mut Hash
         }
         let short = choices.len() <= 4 && choices.iter().map(|(_, l)| l.chars().count()).sum::<usize>() <= 34;
         if short {
-            for (v, label) in choices.iter().rev() {
-                if ui.selectable_label(*v == value, label).clicked() {
-                    new = Some(v.clone());
-                }
+            let labels: Vec<&str> = choices.iter().map(|(_, l)| l.as_str()).collect();
+            if let Some(i) = segmented(ui, &labels, choices.iter().position(|(v, _)| *v == value)) {
+                new = Some(choices[i].0.clone());
             }
         } else {
             let shown = choices.iter().find(|(v, _)| *v == value).map_or(String::new(), |(_, l)| l.clone());
@@ -814,6 +1078,7 @@ fn control(ui: &mut egui::Ui, s: &Setting, c: &mut GameConfig, typing: &mut Hash
         let slider = egui::Slider::new(&mut x, low..=high)
             .step_by(s.step)
             .custom_formatter(move |v, _| if float { format!("{v:.1}{unit}") } else { format!("{}{unit}", v.round()) });
+        ui.visuals_mut().selection.bg_fill = ACCENT;
         if ui.add(slider).changed() {
             let x = ((x / s.step).round() * s.step * 1000.0).round() / 1000.0;
             new = Some(if float { V::Float(x) } else { V::Int(x as i64) });
@@ -827,7 +1092,7 @@ fn control(ui: &mut egui::Ui, s: &Setting, c: &mut GameConfig, typing: &mut Hash
             Some(V::Str(clean)) => clean != text.trim_matches(' '),
             _ => false,
         };
-        let edit = egui::TextEdit::singleline(text).desired_width(if name { 180.0 } else { 100.0 }).text_color(if wrong { RED } else { TEXT });
+        let edit = egui::TextEdit::singleline(text).desired_width(if name { 180.0 } else { 100.0 }).margin(vec2(10.0, 6.0)).text_color(if wrong { RED } else { TEXT });
         let response = ui.add(edit);
         if response.changed() {
             new = if name { Some(V::Str(settings::clean_name(text))) } else { s.parse(text, true, c.game) };
@@ -847,8 +1112,9 @@ fn control(ui: &mut egui::Ui, s: &Setting, c: &mut GameConfig, typing: &mut Hash
 
 /// What each button does in the game with the chosen layout and MW2's Default buttons.
 fn draw_pad(ui: &mut egui::Ui, by_position: bool) {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 190.0), egui::Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 212.0), egui::Sense::hover());
     let p = ui.painter();
+    p.rect_filled(rect, 8, BOX);
     let does = |b| match b {
         'A' => "Jump",
         'B' => "Crouch / prone",
@@ -857,7 +1123,7 @@ fn draw_pad(ui: &mut egui::Ui, by_position: bool) {
     };
     // kFaceButtonsBy...: by position, B acts as A, A as B, Y as X and X as Y.
     let acts_as = |b| if !by_position { b } else { match b { 'B' => 'A', 'A' => 'B', 'Y' => 'X', _ => 'Y' } };
-    let (cx, cy, d, r) = (rect.left() + rect.width() * 0.27, rect.top() + 88.0, 40.0, 18.0);
+    let (cx, cy, d, r) = (rect.left() + (rect.width() * 0.27).max(170.0), rect.top() + 106.0, 40.0, 18.0);
     for (b, x, y, align) in [
         ('X', 0.0, -1.0, Align2::CENTER_BOTTOM),
         ('A', 1.0, 0.0, Align2::LEFT_CENTER),
@@ -865,12 +1131,12 @@ fn draw_pad(ui: &mut egui::Ui, by_position: bool) {
         ('Y', -1.0, 0.0, Align2::RIGHT_CENTER),
     ] {
         let at = pos2(cx + x * d, cy + y * d);
-        p.circle(at, r, FIELD, Stroke::new(2.0, ACCENT));
-        p.text(at, Align2::CENTER_CENTER, b, FontId::proportional(15.0), TEXT);
+        p.circle(at, r, RAISED, Stroke::new(1.5, DIM));
+        p.text(at, Align2::CENTER_CENTER, b, FontId::new(16.0, semibold()), TEXT);
         let gap = r + 8.0;
-        p.text(at + vec2(x * gap, y * gap), align, does(acts_as(b)), FontId::proportional(13.0), TEXT);
+        p.text(at + vec2(x * gap, y * gap), align, does(acts_as(b)), FontId::proportional(14.0), TEXT);
     }
-    let (x, mut y) = (rect.left() + rect.width() * 0.56, rect.top() + 28.0);
+    let (x, mut y) = (rect.left() + rect.width() * 0.56, rect.top() + 32.0);
     for (name, what) in [
         ("ZL / ZR", "Aim / fire"),
         ("L / R", "Special / lethal grenade"),
@@ -878,11 +1144,11 @@ fn draw_pad(ui: &mut egui::Ui, by_position: bool) {
         ("Right stick press", "Melee"),
         ("+ / \u{2212}", "Pause / scoreboard"),
     ] {
-        p.text(pos2(x, y), Align2::LEFT_CENTER, name, FontId::proportional(12.0), DIM);
-        p.text(pos2(x + 115.0, y), Align2::LEFT_CENTER, what, FontId::proportional(12.0), TEXT);
+        p.text(pos2(x, y), Align2::LEFT_CENTER, name, FontId::proportional(13.5), DIM);
+        p.text(pos2(x + 110.0, y), Align2::LEFT_CENTER, what, FontId::proportional(13.5), TEXT);
         y += 23.0;
     }
     let note = "With the game's Default buttons. Its own Options menu has the other button and stick layouts.";
-    let galley = p.layout(note.into(), FontId::proportional(12.0), DIM, (rect.right() - x - 10.0).max(50.0));
+    let galley = p.layout(note.into(), FontId::proportional(13.5), DIM, (rect.right() - x - 10.0).max(50.0));
     p.galley(pos2(x, y - 4.0), galley, DIM);
 }
