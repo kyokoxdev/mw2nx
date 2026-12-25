@@ -62,3 +62,6 @@ __pycache__/
 
 # Local test runs: logs, profiles, archived ELFs
 /debug/
+
+# cargo build of the setup program without --target-dir
+/tools/setup/target/

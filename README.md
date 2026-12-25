@@ -76,24 +76,24 @@ Settings: the setup tool's Settings tab, or by hand in their file, [docs/feature
 - Your Xbox 360 disc of Modern Warfare 2, version 1.0.557 (USA/Europe), as an ISO.
 - **Title Update 6.** The setup tool downloads it after it has checked your ISO.
 - A Switch that runs homebrew (custom firmware such as Atmosphère) and a way to install an NSP.
-- A PC with Windows or Linux and [Python](https://www.python.org/downloads/) 3.11 or later. The NSP holds no game
-  data: the setup script makes the game files and the shader libraries from your own disc on this PC.
+- A PC with Windows 10 or later or Linux (x86-64). The NSP holds no game data: the setup program makes the game files
+  and the shader libraries from your own disc on this PC.
 
 Steps:
 
 1. **Install the NSP** (`mw2nx-1.0.3-01F2D6C0A9E40000.nsp` from the release) on the console.
-2. **Run the setup tool.** Unpack `mw2nx-setup-1.0.3.zip` from the release and run `python mw2nx_setup.py` (on Windows,
-   double-clicking it works too). In its **Install** tab, pick your ISO and press Start. It checks the disc, downloads
-   Title Update 6 and Microsoft's shader compiler, extracts your files and builds both shader libraries into
-   `sd/atmosphere/`. Its **Settings** tab changes graphics, controls and the rest of the game's settings. It needs
+2. **Run the setup tool.** Unpack `mw2nx-setup-1.0.3.zip` from the release and open `mw2nx-setup.exe` on Windows
+   or `mw2nx-setup` on Linux. In its **Install** tab, choose your ISO (or drop it on the window) and press Start. It
+   checks the disc, downloads Title Update 6 and Microsoft's shader compiler, extracts your files and builds both shader
+   libraries into `sd/atmosphere/`. Its **Settings** tab changes graphics, controls and the rest of the game's settings. It needs
    about 10 GB of free space and 10-40 minutes, depending on the PC; the shader libraries are derived from your disc and never shared.
 3. **Copy to the console.** Copy the `atmosphere` folder from `sd/` to the root of the SD card (merge it with the one
    already there).
 4. Start **Call of Duty: Modern Warfare 2** from the HOME menu. While files are missing, the game lists what to copy
    where; it checks again every few seconds and starts once everything is there.
 
-On Linux the window needs Python's tkinter (`python3-tk` on Debian and Ubuntu); without it, or with `--cli`, the setup
-runs in the terminal. To change settings later, open the tool again, choose **Change folder** in the Settings tab and
+With any option, such as `--console`, or on Linux without a display, the setup runs in the terminal. To change settings
+later, open the tool again, choose **Change folder** in the Settings tab and
 pick your SD card.
 
 The game's folder on the SD card:

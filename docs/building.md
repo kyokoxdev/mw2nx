@@ -22,7 +22,7 @@ steps 1, 6 and 7 for them on Windows or Linux. The rest builds the program itsel
 
 | Tool | Used for |
 |---|---|
-| Python 3.11 or later (with tkinter) | setup tool, code generation fix-ups, staging |
+| Python 3.11 or later | code generation fix-ups, staging |
 | CMake and Ninja | every C++ build |
 | clang/lld 21 | the host tools and the shader translator |
 | devkitPro: devkitA64 and libnx | the Switch build |
@@ -154,17 +154,21 @@ are the console's save data of the application (32 MB with a 16 MB journal). `ap
 
 ## The setup kit
 
-The release's second file, `mw2nx-setup-1.0.3.zip`, is what players run on their PC (Windows or Linux, Python 3.11
-or later): `mw2nx_setup.py` checks their ISO, downloads Title Update 6 and DXC, extracts the disc and builds both shader
-libraries into `sd/atmosphere/contents/01F2D6C0A9E40000/`, the installed game's folder. It opens a window
-(`mw2nx_gui.py`), or runs in the terminal with `--cli`. The window's Settings tab offers what `mw2nx_config.py` lists;
-after changing a setting's name, default or limits in the sources, run `python3 tools/install/test_mw2nx_config.py`.
+The release's second file, `mw2nx-setup-1.0.3.zip`, is what players run on their PC (Windows 10 or later or Linux,
+x86-64, nothing to install): `mw2nx-setup` (`tools/setup`, Rust, with an egui window; any option, such as
+`--console`, runs it in the terminal instead) checks their ISO, downloads Title Update 6 and DXC,
+extracts the disc and builds both shader libraries into `sd/atmosphere/contents/01F2D6C0A9E40000/`, the installed
+game's folder. It compiles each distinct shader once for both libraries and keeps compiled shaders in `sd/work/spv/`
+until it finishes, so a stopped run carries on. The window's Settings tab offers what `tools/setup/src/settings.rs`
+lists; after changing a setting's name, default or limits in the sources, run `cargo test` in `tools/setup`.
 
 ```bash
 python3 -I tools/make_setup_zip.py --version 1.0.3
 ```
 
 It builds the shader tools (`zone_containers`, `mw2_hlsl`, `mw2_pack`) as static programs for Linux with `g++` and
-for Windows with `x86_64-w64-mingw32-g++` (13 or later), and packs them with the script, the Campaign's pipeline lists
-and the bundled mods into `<data>/release/mw2nx-setup-1.0.3.zip`. The zone reader comes from a checkout of
+for Windows with `x86_64-w64-mingw32-g++` (13 or later), the setup program with `cargo` for the
+`x86_64-unknown-linux-gnu` and `x86_64-pc-windows-gnu` targets (Linux through `cargo zigbuild` against glibc 2.28:
+`cargo install cargo-zigbuild` and zig, e.g. `pip install ziglang`), and packs them with the
+Campaign's pipeline lists and the bundled mods into `<data>/release/mw2nx-setup-1.0.3.zip`. The zone reader comes from a checkout of
 mw2-recompiled (`MW2_RECOMPILED`, default `~/projects/mw2-recompiled`). The kit contains no game data.

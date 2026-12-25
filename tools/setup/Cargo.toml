@@ -1,0 +1,19 @@
+[package]
+name = "mw2nx-setup"
+edition = "2024"
+publish = false
+
+[dependencies]
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+ring = "0.17"
+ureq = { version = "2", default-features = false, features = ["tls"] }
+# The window: egui on OpenGL (glow), without wgpu, accesskit or system fonts, to stay small.
+eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
+
+[target.'cfg(windows)'.dependencies]
+rfd = { version = "0.17", default-features = false }
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

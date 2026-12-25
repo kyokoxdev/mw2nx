@@ -8,8 +8,7 @@ derived from the game is ever written inside the repository.
 | Tool | What it does |
 |---|---|
 | `install/tu6_setup.py` | Checks your ISO, then fetches Title Update 6 and fills `work/load_tu6/` |
-| `install/mw2nx_setup.py`, `make_setup_zip.py` | The players' setup kit and the script that packs it |
-| `install/mw2nx_gui.py`, `install/mw2nx_config.py` | The setup's window, and the game's settings it can change (`install/test_mw2nx_config.py` checks them against the sources) |
+| `setup/` (Rust), `make_setup_zip.py` | The players' setup program (Install and Settings tabs; `cargo test` checks its settings against the sources) and the script that packs its kit |
 | `fetch_thirdparty.py` | Fetches the SDK's third-party sources from the ReXGlue v0.10.0 release, keeping this project's changes |
 | `build_host_linux.sh` | Builds `rexglue` (the code generator) and `xexdump` |
 | `build_mesa_linux.sh` | Builds NVK for the Switch from mesa-switch plus the patch in `patches/` |

@@ -68,7 +68,12 @@ The shader library is built on the user's machine from their own game data. The 
 (`mw2nx-setup-<version>.zip`, `tools/make_setup_zip.py`) ships the tools for it as static programs: the translator
 above, the packer (`tools/xenosrecomp/mw2_pack.cpp`) and `zone_containers`, which is built from
 [mw2-recompiled](https://github.com/PaulCombal/mw2-recompiled)'s fastfile reader (`launcher/zone`, commit `b3aa7d8`,
-GPL-3.0), with fmt and xxHash from `sdk/thirdparty`. The setup script downloads
+GPL-3.0), with fmt and xxHash from `sdk/thirdparty`. The setup program (`tools/setup`) is built from Rust crates
+whose versions `tools/setup/Cargo.lock` pins: ureq, rustls, rustls-webpki, ring, webpki-roots, flate2, zlib-rs, the
+window's eframe/egui, winit, glutin and glow, rfd on Windows, and their dependencies, under MIT, Apache-2.0, ISC, BSD,
+Zlib, Unicode-3.0 and CDLA-Permissive-2.0 (webpki-roots' Mozilla CA list); each crate's license is in its source. The
+window embeds egui's default fonts: Ubuntu Light (Ubuntu Font Licence 1.0), Hack (MIT and Bitstream Vera), Noto Emoji
+(SIL Open Font License 1.1) and emoji-icon-font (MIT). It downloads
 [DirectXShaderCompiler](https://github.com/microsoft/DirectXShaderCompiler) v1.9.2609 from Microsoft's release
 (University of Illinois/NCSA Open Source License, with LLVM's license terms); it is not in the kit.
 

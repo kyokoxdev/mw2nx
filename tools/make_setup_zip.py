@@ -1,8 +1,7 @@
 """Makes the setup kit players run on their PC: <data>/release/mw2nx-setup-<version>.zip (and its folder).
 
-  mw2nx_setup.py                             the setup script (tools/install/mw2nx_setup.py)
-  mw2nx_gui.py, mw2nx_config.py              its window and the game's settings
-  xiso.py, stfs_extract.py                   what else it imports
+  mw2nx-setup, mw2nx-setup.exe              the setup program (tools/setup, Rust, a window or the terminal) for Linux
+                                             (glibc 2.28 or later) and Windows
   bin/linux/, bin/windows/                   the shader tools, static x86-64 builds: zone_containers, mw2_hlsl,
                                              mw2_pack (as tools/mw2shaders/build_zone_containers.sh and
                                              tools/xenosrecomp/build_tools.sh build them), and shader_common.h
@@ -10,8 +9,10 @@
   mods/                                      the bundled script mods (mw2mp/mods)
   LICENSE, THIRD_PARTY_NOTICES.md
 
-No game data goes in it. Needs g++ (static libstdc++) and x86_64-w64-mingw32-g++ (13 or later), and a checkout of
-mw2-recompiled for the zone reader (MW2_RECOMPILED, default ~/projects/mw2-recompiled).
+No game data goes in it. Needs g++ (static libstdc++) and x86_64-w64-mingw32-g++ (13 or later), cargo with the
+x86_64-unknown-linux-gnu and x86_64-pc-windows-gnu targets, cargo-zigbuild with zig (in PATH, or pip's ziglang) for the
+Linux program's glibc floor, and a checkout of mw2-recompiled for the zone reader (MW2_RECOMPILED, default
+~/projects/mw2-recompiled).
 
 usage: python3 -I tools/make_setup_zip.py --version 1.0.3
 """
@@ -84,9 +85,15 @@ def main():
     build("g++", kit / "bin" / "linux", "", zone, defs)
     build("x86_64-w64-mingw32-g++", kit / "bin" / "windows", ".exe", zone, defs)
     defs.unlink()
-    install = ROOT / "tools" / "install"
-    for src in (install / "mw2nx_setup.py", install / "mw2nx_gui.py", install / "mw2nx_config.py", install / "xiso.py",
-                ROOT / "tools" / "inspect" / "stfs_extract.py", ROOT / "LICENSE", ROOT / "THIRD_PARTY_NOTICES.md"):
+    target = data / "release" / "setup-target"
+    # Linux: linked against glibc 2.28 with zig, so it runs beyond the build machine's distribution (a static musl
+    # program cannot load the X11, Wayland and OpenGL libraries the window needs).
+    for build, triple, exe in ((["zigbuild"], "x86_64-unknown-linux-gnu.2.28", "mw2nx-setup"),
+                               (["build"], "x86_64-pc-windows-gnu", "mw2nx-setup.exe")):
+        subprocess.run(["cargo", *build, "--release", "--locked", "--target", triple, "--target-dir", str(target)],
+                       cwd=ROOT / "tools" / "setup", check=True)
+        shutil.copy2(target / triple.split(".")[0] / "release" / exe, kit)
+    for src in (ROOT / "LICENSE", ROOT / "THIRD_PARTY_NOTICES.md"):
         shutil.copy2(src, kit)
     shutil.copytree(ROOT / "mw2sp" / "pipelines", kit / "pipelines")
     shutil.copytree(ROOT / "mw2mp" / "mods", kit / "mods")
