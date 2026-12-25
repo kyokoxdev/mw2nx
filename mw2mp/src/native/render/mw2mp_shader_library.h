@@ -85,6 +85,7 @@ class ShaderLibrary {
 
 // Versioned local format, little-endian, with integrity checks.
 // It contains private data derived from the game; it is not embedded in the executable.
-std::vector<uint8_t> PackShaders(std::vector<Shader> shaders);
+// Written to out (seekable: the header is filled in last).
+void PackShaders(std::vector<Shader> shaders, std::ostream& out);
 
 }  // namespace mw2mp::shaderlib

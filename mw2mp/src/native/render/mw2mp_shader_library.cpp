@@ -330,11 +330,18 @@ const Shader* ShaderLibrary::Find(std::span<const uint8_t> original) const {
   return nullptr;
 }
 
-std::vector<uint8_t> PackShaders(std::vector<Shader> shaders) {
+void PackShaders(std::vector<Shader> shaders, std::ostream& out) {
   Require(!shaders.empty() && shaders.size() <= kMaxShaders, "Shader count out of bounds");
   for (auto& s : shaders) Validate(s);
   std::sort(shaders.begin(), shaders.end(), Smaller);
-  std::vector<uint8_t> body;
+  // Streamed: the header's count and body hash are written last, so the pack is never held in memory twice.
+  std::vector<uint8_t> entry(kSignature.begin(), kSignature.end());
+  U32(entry, 1); U32(entry, 0); U64(entry, 0);
+  Require(bool(out.write(reinterpret_cast<const char*>(entry.data()), std::streamsize(entry.size()))),
+          "Could not write the shader pack");
+  XXH3_state_t state;
+  XXH3_64bits_reset(&state);
+  size_t body = 0;
   uint32_t amount = 0;
   const Shader* earlier = nullptr;
   for (const auto& s : shaders) {
@@ -343,18 +350,23 @@ std::vector<uint8_t> PackShaders(std::vector<Shader> shaders) {
       continue;
     }
     const size_t n = 16 + s.original.size() + s.spirv.size() * 4;
-    Require(n <= kMaxFile - 24 - body.size(), "Pack too large");
-    U32(body, uint32_t(s.original.size())); U32(body, uint32_t(s.spirv.size()));
-    U64(body, s.hash);
-    body.insert(body.end(), s.original.begin(), s.original.end());
-    for (uint32_t word : s.spirv) U32(body, word);
+    Require(n <= kMaxFile - 24 - body, "Pack too large");
+    entry.clear();
+    U32(entry, uint32_t(s.original.size())); U32(entry, uint32_t(s.spirv.size()));
+    U64(entry, s.hash);
+    entry.insert(entry.end(), s.original.begin(), s.original.end());
+    for (uint32_t word : s.spirv) U32(entry, word);
+    XXH3_64bits_update(&state, entry.data(), entry.size());
+    Require(bool(out.write(reinterpret_cast<const char*>(entry.data()), std::streamsize(entry.size()))),
+            "Could not write the shader pack");
+    body += n;
     ++amount;
     earlier = &s;
   }
-  std::vector<uint8_t> file(kSignature.begin(), kSignature.end());
-  U32(file, 1); U32(file, amount);
-  U64(file, XXH3_64bits(body.data(), body.size()));
-  file.insert(file.end(), body.begin(), body.end());
-  return file;
+  entry.clear();
+  U32(entry, amount); U64(entry, XXH3_64bits_digest(&state));
+  Require(out.seekp(12) && out.write(reinterpret_cast<const char*>(entry.data()), std::streamsize(entry.size())) &&
+              out.seekp(0, std::ios::end),
+          "Could not write the shader pack");
 }
 }  // namespace mw2mp::shaderlib

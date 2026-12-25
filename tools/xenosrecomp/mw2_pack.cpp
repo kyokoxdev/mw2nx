@@ -168,9 +168,16 @@ int main(int argc, char** argv) try {
     packed.push_back(path);
   }
 
-  auto package = mw2mp::shaderlib::PackShaders(std::move(shaders));
+  {
+    std::ofstream f(output, std::ios::binary);
+    mw2mp::shaderlib::PackShaders(std::move(shaders), f);
+    if (!f.flush()) {
+      throw std::runtime_error("could not write the whole package");
+    }
+  }
+  // Read back from the file, one shader at a time (the SPIR-V stays in the file).
   mw2mp::shaderlib::ShaderLibrary library;
-  library.Load(package);
+  library.Load(output);
   for (const auto& path : packed) {
     if (!library.Find(ReadAll(path))) {
       throw std::runtime_error("not found after packing: " + path.string());
@@ -178,18 +185,15 @@ int main(int argc, char** argv) try {
   }
   for (const auto& entry : base.shaders()) {
     const auto* merged = library.Find(entry.original);
-    if (!merged || merged->spirv != mw2mp::shaderlib::Spirv(entry)) {
+    if (!merged || mw2mp::shaderlib::Spirv(*merged) != mw2mp::shaderlib::Spirv(entry)) {
       throw std::runtime_error("base translation changed or missing after packing");
     }
   }
-  std::ofstream f(output, std::ios::binary);
-  if (!f.write(reinterpret_cast<const char*>(package.data()), package.size()) || !f.flush()) {
-    throw std::runtime_error("could not write the whole package");
-  }
+  const uintmax_t package_size = fs::file_size(output);
   std::printf("%zu containers: %zu added, %zu already in base, %zu base entries retained (%zu total), "
               "%zu without SPIR-V; %zu bytes; all found again\n",
               paths.size(), packed.size(), retained, base.shaders().size(), library.shaders().size(), missing,
-              package.size());
+              size_t(package_size));
   return 0;
 } catch (const std::exception& error) {
   std::fprintf(stderr, "error: %s\n", error.what());

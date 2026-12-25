@@ -50,6 +50,9 @@ struct CopyRegisters {
   // The RB_SURFACE_INFO the source's EDRAM base was last drawn with, when the copy reads it through an alias (another
   // pitch and MSAA mode over the same samples per row); 0 otherwise. Set by the ring.
   uint32_t surface_real = 0;
+  // The ring's vertex shader constants (256 x 4 words, host order) at the copy: mw2mp_occlusion_cull finds the frame's
+  // view-projection there (mw2mp_occlusion.h).
+  const uint32_t* vs_constants = nullptr;
 };
 
 // A Direct3D Clear() that the game issued as a draw. BO2's D3D clears with a screen-space rectangle drawn with D3D's

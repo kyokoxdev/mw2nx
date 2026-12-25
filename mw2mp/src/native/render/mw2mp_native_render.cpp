@@ -3498,6 +3498,7 @@ class NativeRenderSystem final : public rex::system::IGraphicsSystem {
     r.pa_su_vtx_cntl = DvarRecord(g::XE_GPU_REG_PA_SU_VTX_CNTL);
     r.fetch_vertices[0] = DvarRecord(g::XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0);
     r.fetch_vertices[1] = DvarRecord(g::XE_GPU_REG_SHADER_CONSTANT_FETCH_00_1);
+    r.vs_constants = registers_.data() + 0x4000;  // mw2mp_occlusion_cull (CopyOcclusionDepth)
     // A resolve through an alias, as with D3D's clears (ClearD3D, FromAlias). In Town, while the player is burning,
     // BO2 draws its post-processed 880x720 image (1X) and resolves the same EDRAM as a 440-wide 4X surface: the 2x2
     // samples of each 4X pixel are a 2x2 block of the 1X image, so the 440x360 result is the image at half size, the

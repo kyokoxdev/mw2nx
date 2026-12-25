@@ -261,7 +261,9 @@ constexpr uint32_t kMipsMinus[kLevels] = {0, 0, 0, 1};
 // still set the frame rate, so very_low took 3. Run mw2sp_016 (3, cull reach 128): pop-in noticeable, so 2.5 (models
 // switch and small props vanish 20 % farther out), paid for with the scene at 80 %. Run mw2sp_036 (2.5): GPU 7-13 ms
 // a frame, ring-bound; the cull got its own factor (mw2mp_model_cull_detail, 2.0) and very_low's models went to 1.5.
-constexpr float kModelFactors[kLevels] = {1.0f, 1.25f, 1.5f, 1.5f};
+// Run mw2sp_068 (vertices in place): the heavy spots are GPU-bound now (dcburning 27.6 ms of a 29.8 ms frame) and the
+// GPU's time follows triangles (~40 ns each), not pixels, so very_low goes back to 2.0 (run 014: no pop-in seen at 2).
+constexpr float kModelFactors[kLevels] = {1.0f, 1.25f, 1.5f, 2.0f};
 constexpr float kAnimatedFactors[kLevels] = {1.0f, 1.25f, 2.0f, 2.5f};  // mw2mp_model_detail_animated
 constexpr float kCullFactorDefault = 2.0f;
 std::atomic<float> g_model_factor{1.0f};

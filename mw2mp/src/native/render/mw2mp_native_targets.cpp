@@ -39,6 +39,7 @@
 #include "../../mw2mp_preset.h"  // the preset note on the output
 #include "../../mw2mp_graphics_preset.h"  // NoteSceneViews (split screen)
 #include "../../mw2mp_credits.h"  // the home screen's credits line on the output
+#include "../../mw2mp_occlusion.h"  // the scene depth for the occlusion cull
 
 #include <rex/cvar.h>
 #include <rex/graphics/xenos.h>
@@ -767,6 +768,10 @@ constexpr uint8_t kVisibilityWitness = 1;
 // Passes measured per work unit. In gameplay there are ~16 per frame including the resumed ones.
 constexpr uint32_t kStatsPerSlot = 64;
 constexpr uint32_t kCountersStat = 3;  // vertices, clipped primitives and fragments
+// With log_level info (StopwatchesOn) and mw2mp_native_pipeline_stats off, one frame in this many has the per-pass
+// queries, scaled up by it: the "C2 per frame and pass type" line (vertices vs fragments: run 068 left open whether the
+// ~40 ns per triangle of the scene is vertex or pixel work) at a negligible cost.
+constexpr uint32_t kStatsSampleEvery = 64;
 // Draws measured in a diagnostic frame (the scene has ~1200).
 constexpr uint32_t kStatsDrawPerSlot = 2048;
 constexpr uint32_t kLabelsShader = 512;
@@ -790,6 +795,12 @@ struct WorkSlot {
   // the fence a little late) and the timestamps from below.
   std::chrono::steady_clock::time_point submitted{};
   std::vector<PendingRead> reads;  // readbacks submitted with the work
+  // mw2mp_occlusion_cull: the scene depth copied in this work (CopyOcclusionDepth), for the main view
+  // occlusion_sequence; 0 = none or already handed over (ReadOcclusion).
+  Readback occlusion;
+  uint32_t occlusion_sequence = 0;
+  uint32_t occlusion_width = 0;
+  uint32_t occlusion_height = 0;
   std::vector<uint8_t> categories;  // GPU category of each timestamp written
   bool marks_precise = false;      // intermediate marks with BOTTOM_OF_PIPE
   // Occlusion queries recorded in the work, in order from the slot's first one, with the number of the game
@@ -797,6 +808,7 @@ struct WorkSlot {
   std::vector<std::pair<uint32_t, uint64_t>> occlusions;
   // Statistics queries recorded, with the category of each one's pass.
   std::vector<std::pair<uint32_t, uint8_t>> stats;
+  uint32_t stats_scale = 1;  // kStatsSampleEvery on a sampled frame
   // Per-draw queries, with the pixel shader number of each one.
   std::vector<std::pair<uint32_t, uint16_t>> stats_draw;
   // Reflection visibility queries, with their type (kVisibilityWater or kVisibilityWitness).
@@ -847,6 +859,8 @@ class VulkanTargets final : public NativeTargets, public TargetContext {
     reads_pending_.clear();
     for (WorkSlot& slot : slots_) {
       slot.reads.clear();
+      DestroyRead(slot.occlusion);
+      slot.occlusion_sequence = 0;
     }
     for (auto& [key, read] : reads_) {
       DestroyRead(read);
@@ -2196,6 +2210,7 @@ class VulkanTargets final : public NativeTargets, public TargetContext {
     }
     Prepare(*depth);
     Prepare(resolved->image);
+    CopyOcclusionDepth(reg, *depth, x0, y0, x1, y1);
     AnnotateAreaUseful(*depth, y1);  // the area the game really resolves
     AnnotateUseClear(*depth, uint32_t(std::max(x1, 0)), uint32_t(std::max(y1, 0)));
     // With the scaled shadow map, the rectangle the guest sends is in the full map's pixels even though the image
@@ -2358,6 +2373,79 @@ class VulkanTargets final : public NativeTargets, public TargetContext {
     ++copies_;
     AnnotateCopy(width, height);
     ResolvedWritten(base & 0x1FFFFFFF, uint64_t(width) * height);
+  }
+
+  // mw2mp_occlusion_cull: the frame's first whole resolve of a scene-sized depth target (not the scaled shadow map,
+  // 512-1279 wide, 1.3:1 to 2:1) whose view-projection the ring's constants hold goes, as it is, to this job's
+  // readback buffer; ReadOcclusion hands it to the cull when the GPU is done (mw2mp_occlusion.h).
+  void CopyOcclusionDepth(const CopyRegisters& reg, const DepthTarget& depth, int32_t x0, int32_t y0, int32_t x1,
+                          int32_t y1) {
+    if (occlusion_frame_ == presented_ || x0 != 0 || y0 != 0 || depth.width_guest || x1 < 512 || x1 >= 1280 ||
+        int64_t(x1) * 10 < int64_t(y1) * 13 || int64_t(x1) * 10 > int64_t(y1) * 20) {
+      return;
+    }
+    const uint32_t width = std::min(uint32_t(x1), depth.width);
+    const uint32_t height = std::min(uint32_t(y1), depth.height);
+    WorkSlot& slot = slots_[slot_];
+    uint32_t sequence = 0;
+    if (slot.occlusion_sequence || !width || !height ||
+        !mw2mp::occlusion::MatchFrame(reg.vs_constants, sequence)) {
+      return;
+    }
+    occlusion_frame_ = presented_;
+    const VkDeviceSize bytes = VkDeviceSize(width) * height * 4;  // either depth format's depth aspect: 4 bytes
+    Readback& read = slot.occlusion;
+    if (read.bytes < bytes) {
+      DestroyRead(read);  // this slot's earlier work is complete: nothing pending on it
+      uint32_t type = 0;
+      void* mapped = nullptr;
+      if (!rex::ui::vulkan::util::CreateDedicatedAllocationBuffer(
+              vulkan_device_, bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+              rex::ui::vulkan::util::MemoryPurpose::kReadback, read.buffer, read.guest_memory, &type) ||
+          dfn_.vkMapMemory(device_, read.guest_memory, 0, VK_WHOLE_SIZE, 0, &mapped) != VK_SUCCESS) {
+        DestroyRead(read);
+        return;
+      }
+      read.data = static_cast<uint8_t*>(mapped);
+      read.bytes = bytes;
+      read.coherent = (vulkan_device_->memory_types().host_coherent >> type) & 0x1;
+    }
+    VkBufferImageCopy copy{};
+    copy.imageSubresource = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 1};
+    copy.imageExtent = {width, height, 1};
+    dfn_.vkCmdCopyImageToBuffer(commands_job_, depth.image, VK_IMAGE_LAYOUT_GENERAL, read.buffer, 1, &copy);
+    slot.occlusion_sequence = sequence;
+    slot.occlusion_width = width;
+    slot.occlusion_height = height;
+  }
+
+  // A finished job's depth copy to the cull. Ring thread: at its completion, or earlier from PollOcclusion.
+  void ReadOcclusion(WorkSlot& slot) {
+    if (!slot.occlusion_sequence) {
+      return;
+    }
+    if (slot.occlusion.data) {
+      if (!slot.occlusion.coherent) {
+        VkMappedMemoryRange range{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE};
+        range.memory = slot.occlusion.guest_memory;
+        range.size = VK_WHOLE_SIZE;
+        dfn_.vkInvalidateMappedMemoryRanges(device_, 1, &range);
+      }
+      mw2mp::occlusion::Publish(slot.occlusion.data, slot.occlusion_width, slot.occlusion_height,
+                                slot.occlusion_width * 4, format_depth_ != VK_FORMAT_D24_UNORM_S8_UINT,
+                                slot.occlusion_sequence);
+    }
+    slot.occlusion_sequence = 0;
+  }
+
+  // Once a frame: a submitted job with a depth copy that the GPU has finished goes over now rather than when its slot
+  // comes round again, two frames later.
+  void PollOcclusion() {
+    for (WorkSlot& slot : slots_) {
+      if (slot.occlusion_sequence && slot.pending && dfn_.vkGetFenceStatus(device_, slot.fence) == VK_SUCCESS) {
+        ReadOcclusion(slot);
+      }
+    }
   }
 
   void RampGamma(const std::array<std::array<uint16_t, 3>, 256>& ramp) override {
@@ -2629,6 +2717,7 @@ class VulkanTargets final : public NativeTargets, public TargetContext {
     if (!ui_presenter || !SubmitJob(false)) {
       return false;
     }
+    PollOcclusion();  // mw2mp_occlusion_cull
     // mw2mp_native_load_hold_s: a match just started and this frame has surfaces missing; the work is submitted and
     // the screen keeps the last image shown (the loading screen).
     if (draws_ && draws_->HoldOutput()) {
@@ -4954,9 +5043,7 @@ class VulkanTargets final : public NativeTargets, public TargetContext {
   uint32_t BeginStats(uint32_t category) override {
     // With the per-draw diagnostic enabled this one is not opened: two queries of the same type cannot be
     // active at once, and the per-pass query would enclose the per-draw ones.
-    if (stats_ == VK_NULL_HANDLE || !recording_ ||
-        !REXCVAR_GET(mw2mp_native_pipeline_stats) ||
-        REXCVAR_GET(mw2mp_native_per_draw_stats_s) > 0) {
+    if (!stats_frame_ || !recording_) {
       return UINT32_MAX;
     }
     WorkSlot& slot = slots_[slot_];
@@ -6150,8 +6237,14 @@ class VulkanTargets final : public NativeTargets, public TargetContext {
      */
     slot.stats.clear();  // those never submitted are not read
     slot.stats_draw.clear();
-    if (stats_ != VK_NULL_HANDLE && REXCVAR_GET(mw2mp_native_pipeline_stats) &&
-        REXCVAR_GET(mw2mp_native_per_draw_stats_s) <= 0) {
+    if (stats_logging_ < 0) {
+      stats_logging_ = StopwatchesOn() ? 1 : 0;  // the log level is set by the first job
+    }
+    slot.stats_scale = REXCVAR_GET(mw2mp_native_pipeline_stats) ? 1 : kStatsSampleEvery;
+    stats_frame_ = stats_ != VK_NULL_HANDLE && REXCVAR_GET(mw2mp_native_per_draw_stats_s) <= 0 &&
+                   (REXCVAR_GET(mw2mp_native_pipeline_stats) ||
+                    (stats_logging_ == 1 && generation_commands_ % kStatsSampleEvery == 0));
+    if (stats_frame_) {
       dfn_.vkCmdResetQueryPool(commands_job_, stats_,
                                slot_ * kStatsPerSlot, kStatsPerSlot);
     }
@@ -6267,6 +6360,7 @@ class VulkanTargets final : public NativeTargets, public TargetContext {
     ReadStats(slot);
     ReadStatsDraw(slot);
     WriteReads(slot.reads);
+    ReadOcclusion(slot);
   }
 
   // Per-draw statistics of a finished submission, added to its pixel shader.
@@ -6310,9 +6404,9 @@ class VulkanTargets final : public NativeTargets, public TargetContext {
       for (uint32_t i = 0; i < n; ++i) {
         const uint8_t c = slot.stats[i].second;
         if (c < kGpuCategories) {
-          vertices_category_[c] += values[i * kCountersStat + 0];
-          primitives_category_[c] += values[i * kCountersStat + 1];
-          fragments_category_[c] += values[i * kCountersStat + 2];
+          vertices_category_[c] += values[i * kCountersStat + 0] * slot.stats_scale;
+          primitives_category_[c] += values[i * kCountersStat + 1] * slot.stats_scale;
+          fragments_category_[c] += values[i * kCountersStat + 2] * slot.stats_scale;
         }
       }
     }
@@ -7262,6 +7356,8 @@ class VulkanTargets final : public NativeTargets, public TargetContext {
   VkQueryPool occlusions_ = VK_NULL_HANDLE;
   // Pipeline statistics per pass category.
   VkQueryPool stats_ = VK_NULL_HANDLE;
+  bool stats_frame_ = false;  // this job opens the per-pass queries
+  int stats_logging_ = -1;    // StopwatchesOn(), read at the first job
   std::array<uint64_t, kGpuCategories> fragments_category_{};
   std::array<uint64_t, kGpuCategories> vertices_category_{};
   std::array<uint64_t, kGpuCategories> primitives_category_{};
@@ -7672,6 +7768,7 @@ class VulkanTargets final : public NativeTargets, public TargetContext {
   uint64_t clears_in_pass_failed_ = 0;  // clears through a pass that could not be opened
   uint64_t clears_ = 0;
   uint64_t presented_ = 0;
+  uint64_t occlusion_frame_ = UINT64_MAX;  // presented_ of the last scene depth copy (CopyOcclusionDepth)
   uint32_t half_height_views_ = 0;  // scene views resolved at half height since the last Swap (split screen)
   // mw2mp_show_fps
   std::chrono::steady_clock::time_point fps_since_{};

@@ -17,9 +17,10 @@ mw2mp_show_fps = true
 |---|---|---|
 | `mw2mp_preset` | `"very_low"` | `high`, `medium`, `low` or `very_low`. Sets the game's own quality settings (shadow maps, dynamic lights, depth of field, distortion, clouds, decals, brass, corpses, physics objects), a draw distance, the detail of distant models and the texture detail. Held every frame below `high` |
 | `mw2mp_draw_distance` | `-1` | Draw distance in game units. `-1` uses the preset's, `0` the level's own |
-| `mw2mp_model_detail` | `0` | Multiplier for the distance at which models drop to a simpler version. `0` uses the preset's (1, 1.25, 1.5 and 1.5 from `high` to `very_low`) |
+| `mw2mp_model_detail` | `0` | Multiplier for the distance at which models drop to a simpler version. `0` uses the preset's (1, 1.25, 1.5 and 2 from `high` to `very_low`) |
 | `mw2mp_model_detail_animated` | `0` | Campaign: the same for characters, weapons and vehicles. `0` uses the preset's (1, 1.25, 2 and 2.5 from `high` to `very_low`) |
 | `mw2mp_scene_scale` | Campaign `75`, Multiplayer `70` | The 3D scene's resolution in percent of the game's own 1024x600, per axis (75 = 768x448, 70 = 720x424); the HUD and output stay 1280x720. Needs a restart |
+| `mw2mp_occlusion_cull` | `true` | Campaign: static models and world surfaces hidden behind the last finished frame's depth are not drawn (main view only, off in split screen). Something stepping out from behind cover can appear a frame or two late; `false` turns it off |
 | `mw2mp_model_cull_reach` | `128` | `very_low` hides static props smaller than this many units once they pass their simplest version's distance. `0` is off |
 | `mw2mp_antialiasing` | Campaign: FXAA, Multiplayer: off | Post-process anti-aliasing; the renderer has no MSAA |
 | `mw2mp_internal_resolution` | `"auto"` | The resolution the scene is drawn at before it is scaled to the screen |
