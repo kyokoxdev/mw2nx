@@ -16,6 +16,7 @@
 //! terminal.
 #![windows_subsystem = "windows"]
 mod gui;
+mod settings;
 mod stfs;
 mod xiso;
 

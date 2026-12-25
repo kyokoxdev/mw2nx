@@ -65,3 +65,5 @@ __pycache__/
 
 # cargo build of the setup program without --target-dir
 /tools/setup/target/
+# its pinned crates (make_setup_zip.py builds with --locked), despite *.lock above
+!/tools/setup/Cargo.lock
